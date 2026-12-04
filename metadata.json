@@ -1,0 +1,6 @@
+{
+  "name": "HarbourRead - HK Primary Read Aloud Studio",
+  "description": "An English Read Aloud exam practice studio for Hong Kong Primary 3 to Primary 5 students with timed preparation, voice recording, and pronunciation feedback.",
+  "requestFramePermissions": ["microphone"],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
