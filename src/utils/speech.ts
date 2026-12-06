@@ -4,10 +4,110 @@ import { UnauthorizedAccessError, apiFetch } from './accessCode';
 let activeAudio: HTMLAudioElement | null = null;
 let speechEpoch = 0;
 let activeTtsFetchController: AbortController | null = null;
+let pendingSpeechSynthesisTimer: number | null = null;
+let sharedAudioCtx: AudioContext | null = null;
 const externalStopCallbacks = new Set<() => void>();
 
 export function getSpeechEpoch(): number {
   return speechEpoch;
+}
+
+function getAudioContextConstructor(): typeof AudioContext | null {
+  if (typeof window === 'undefined') return null;
+  const win = window as Window & { webkitAudioContext?: typeof AudioContext };
+  return window.AudioContext ?? win.webkitAudioContext ?? null;
+}
+
+function primeAudioHardwareOnGesture(): void {
+  const AudioCtx = getAudioContextConstructor();
+  if (!AudioCtx) return;
+  try {
+    if (!sharedAudioCtx || sharedAudioCtx.state === 'closed') {
+      sharedAudioCtx = new AudioCtx();
+    }
+    if (sharedAudioCtx.state === 'suspended') {
+      void sharedAudioCtx.resume().catch(() => {
+        // ignore autoplay restrictions
+      });
+    }
+  } catch {
+    // ignore
+  }
+}
+
+async function wakeAudioHardware(expectedEpoch: number): Promise<void> {
+  if (expectedEpoch !== speechEpoch) return;
+  const AudioCtx = getAudioContextConstructor();
+  if (!AudioCtx) return;
+
+  try {
+    if (!sharedAudioCtx || sharedAudioCtx.state === 'closed') {
+      sharedAudioCtx = new AudioCtx();
+    }
+    const ctx = sharedAudioCtx;
+    if (ctx.state === 'suspended') {
+      await ctx.resume();
+    }
+    if (expectedEpoch !== speechEpoch || ctx.state !== 'running') return;
+
+    const sampleRate = ctx.sampleRate || 44100;
+    const frameCount = Math.max(1, Math.floor(sampleRate * 0.25));
+    const silentBuffer = ctx.createBuffer(1, frameCount, sampleRate);
+    const source = ctx.createBufferSource();
+    source.buffer = silentBuffer;
+    source.connect(ctx.destination);
+
+    await new Promise<void>((resolve) => {
+      let settled = false;
+      const done = () => {
+        if (settled) return;
+        settled = true;
+        window.clearTimeout(safetyTimer);
+        source.onended = null;
+        try {
+          source.disconnect();
+        } catch {
+          // ignore
+        }
+        resolve();
+      };
+      const safetyTimer = window.setTimeout(done, 300);
+      source.onended = done;
+      source.start();
+    });
+  } catch {
+    // Ignore hardware wake-up errors and proceed with playback
+  }
+}
+
+function waitForAudioReady(audio: HTMLAudioElement, expectedEpoch: number): Promise<void> {
+  if (expectedEpoch !== speechEpoch || audio.readyState >= 4) {
+    return Promise.resolve();
+  }
+
+  return new Promise<void>((resolve) => {
+    let settled = false;
+    const cleanup = () => {
+      audio.removeEventListener('canplaythrough', onReady);
+      audio.removeEventListener('error', onReady);
+      window.clearTimeout(fallbackTimer);
+    };
+    const onReady = () => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      resolve();
+    };
+    const fallbackTimer = window.setTimeout(onReady, 2000);
+    audio.addEventListener('canplaythrough', onReady, { once: true });
+    audio.addEventListener('error', onReady, { once: true });
+    try {
+      audio.preload = 'auto';
+      audio.load();
+    } catch {
+      onReady();
+    }
+  });
 }
 
 export interface CachedClientTts {
@@ -72,20 +172,32 @@ export function speakText(
   text: string,
   options?: {
     rate?: number;
+    pace?: 'normal' | 'slow';
     onStart?: () => void;
     onEnd?: () => void;
     onError?: () => void;
   },
 ): void {
   const myEpoch = speechEpoch;
+  const cleanText = text.trim();
+  if (!cleanText) {
+    if (myEpoch === speechEpoch) options?.onError?.();
+    return;
+  }
+
   if (typeof window === 'undefined' || !('speechSynthesis' in window)) {
     if (myEpoch === speechEpoch) options?.onError?.();
     return;
   }
 
+  if (pendingSpeechSynthesisTimer !== null) {
+    window.clearTimeout(pendingSpeechSynthesisTimer);
+    pendingSpeechSynthesisTimer = null;
+  }
+
   try {
     window.speechSynthesis.cancel();
-    const utterance = new SpeechSynthesisUtterance(text);
+    const utterance = new SpeechSynthesisUtterance(cleanText);
     const voices = window.speechSynthesis.getVoices();
 
     const preferredVoice =
@@ -100,7 +212,8 @@ export function speakText(
       utterance.voice = preferredVoice;
     }
     utterance.lang = preferredVoice?.lang ?? 'en-GB';
-    utterance.rate = options?.rate ?? 0.88;
+    const defaultRate = options?.pace === 'slow' ? 0.78 : 0.88;
+    utterance.rate = options?.rate ?? defaultRate;
     utterance.pitch = 1.02;
 
     utterance.onstart = () => {
@@ -121,7 +234,15 @@ export function speakText(
       if (myEpoch === speechEpoch) options?.onError?.();
     };
 
-    window.speechSynthesis.speak(utterance);
+    pendingSpeechSynthesisTimer = window.setTimeout(() => {
+      pendingSpeechSynthesisTimer = null;
+      if (myEpoch !== speechEpoch) return;
+      try {
+        window.speechSynthesis.speak(utterance);
+      } catch {
+        if (myEpoch === speechEpoch) options?.onError?.();
+      }
+    }, 100);
   } catch {
     if (myEpoch === speechEpoch) options?.onError?.();
   }
@@ -129,6 +250,11 @@ export function speakText(
 
 export function stopSpeaking(): void {
   speechEpoch += 1;
+
+  if (pendingSpeechSynthesisTimer !== null) {
+    window.clearTimeout(pendingSpeechSynthesisTimer);
+    pendingSpeechSynthesisTimer = null;
+  }
 
   if (activeTtsFetchController) {
     try {
@@ -168,14 +294,17 @@ export function stopSpeaking(): void {
   }
 }
 
-export async function fetchAiTtsClip(
+async function requestAiTtsClip(
   text: string,
-  voiceId = 'Aoede',
-  voiceKind: 'prebuilt' | 'library' = 'prebuilt',
-  externalSignal?: AbortSignal,
+  voiceId: string,
+  voiceKind: 'prebuilt' | 'library',
+  externalSignal: AbortSignal | undefined,
+  pace: 'normal' | 'slow',
+  trackAsForeground: boolean,
 ): Promise<CachedClientTts> {
   const cleanText = text.trim();
-  const cacheKey = `${voiceKind}:${voiceId}:${cleanText}`;
+  const resolvedPace: 'normal' | 'slow' = pace === 'slow' ? 'slow' : 'normal';
+  const cacheKey = `${voiceKind}:${voiceId}:${resolvedPace}:${cleanText}`;
   const existing = clientTtsCache.get(cacheKey);
   if (existing) {
     clientTtsCache.delete(cacheKey);
@@ -183,7 +312,7 @@ export async function fetchAiTtsClip(
     return existing;
   }
 
-  if (activeTtsFetchController) {
+  if (trackAsForeground && activeTtsFetchController) {
     try {
       activeTtsFetchController.abort();
     } catch {
@@ -193,7 +322,9 @@ export async function fetchAiTtsClip(
   }
 
   const controller = new AbortController();
-  activeTtsFetchController = controller;
+  if (trackAsForeground) {
+    activeTtsFetchController = controller;
+  }
   const onExternalAbort = () => controller.abort();
   if (externalSignal) {
     if (externalSignal.aborted) {
@@ -205,7 +336,7 @@ export async function fetchAiTtsClip(
 
   const timer = window.setTimeout(() => {
     controller.abort(new Error('Teacher voice generation timed out.'));
-  }, 20_000);
+  }, 26_000);
 
   try {
     const res = await apiFetch('/api/tts', {
@@ -218,6 +349,7 @@ export async function fetchAiTtsClip(
         text: cleanText,
         voiceId,
         voiceKind,
+        pace: resolvedPace,
       }),
     });
 
@@ -246,7 +378,7 @@ export async function fetchAiTtsClip(
     const dataUrl = `data:${mimeType};base64,${payload.audioBase64}`;
     const entry: CachedClientTts = {
       dataUrl,
-      modelUsed: payload.modelUsed ?? 'gemini-3.8-flash-tts',
+      modelUsed: payload.modelUsed ?? 'gemini-3.8-flash-lite-tts',
       voiceId: payload.voiceId ?? voiceId,
     };
 
@@ -262,9 +394,35 @@ export async function fetchAiTtsClip(
     if (externalSignal) {
       externalSignal.removeEventListener('abort', onExternalAbort);
     }
-    if (activeTtsFetchController === controller) {
+    if (trackAsForeground && activeTtsFetchController === controller) {
       activeTtsFetchController = null;
     }
+  }
+}
+
+export async function fetchAiTtsClip(
+  text: string,
+  voiceId = 'Aoede',
+  voiceKind: 'prebuilt' | 'library' = 'prebuilt',
+  externalSignal?: AbortSignal,
+  pace: 'normal' | 'slow' = 'normal',
+): Promise<CachedClientTts> {
+  return requestAiTtsClip(text, voiceId, voiceKind, externalSignal, pace, true);
+}
+
+export async function prefetchAiTtsClip(
+  text: string,
+  voiceId = 'Aoede',
+  voiceKind: 'prebuilt' | 'library' = 'prebuilt',
+  externalSignal?: AbortSignal,
+  pace: 'normal' | 'slow' = 'normal',
+): Promise<void> {
+  const cleanText = text.trim();
+  if (!cleanText) return;
+  try {
+    await requestAiTtsClip(cleanText, voiceId, voiceKind, externalSignal, pace, false);
+  } catch {
+    // Background prefetch fails silently without interrupting active playback
   }
 }
 
@@ -273,6 +431,7 @@ export async function speakWithAiTts(
   options?: {
     voiceId?: string;
     voiceKind?: 'prebuilt' | 'library';
+    pace?: 'normal' | 'slow';
     fallbackRate?: number;
     onLoading?: () => void;
     onStart?: (meta: { audioDataUrl?: string; modelUsed?: string; usedFallback: boolean }) => void;
@@ -287,15 +446,18 @@ export async function speakWithAiTts(
   }
 
   stopSpeaking();
+  primeAudioHardwareOnGesture();
   const myEpoch = speechEpoch;
   const voiceId = options?.voiceId ?? 'Aoede';
   const voiceKind = options?.voiceKind ?? 'prebuilt';
-  const cacheKey = `${voiceKind}:${voiceId}:${cleanText}`;
+  const pace: 'normal' | 'slow' = options?.pace === 'slow' ? 'slow' : 'normal';
+  const cacheKey = `${voiceKind}:${voiceId}:${pace}:${cleanText}`;
 
   const runBrowserFallback = () => {
     if (myEpoch !== speechEpoch) return;
     speakText(cleanText, {
-      rate: options?.fallbackRate ?? 0.86,
+      pace,
+      rate: options?.fallbackRate ?? (pace === 'slow' ? 0.78 : 0.86),
       onStart: () => {
         if (myEpoch === speechEpoch) {
           options?.onStart?.({ usedFallback: true });
@@ -316,6 +478,7 @@ export async function speakWithAiTts(
     if (myEpoch !== speechEpoch) return;
 
     const audio = new Audio(entry.dataUrl);
+    audio.preload = 'auto';
     activeAudio = audio;
     audio.onended = () => {
       if (activeAudio === audio) {
@@ -332,9 +495,23 @@ export async function speakWithAiTts(
       runBrowserFallback();
     };
 
+    // Wake speaker hardware with ~250ms digital silence & ensure audio is ready before playing
+    await Promise.all([wakeAudioHardware(myEpoch), waitForAudioReady(audio, myEpoch)]);
+
+    if (myEpoch !== speechEpoch || activeAudio !== audio) {
+      audio.onended = null;
+      audio.onerror = null;
+      if (activeAudio === audio) {
+        activeAudio = null;
+      }
+      return;
+    }
+
     await audio.play();
     if (myEpoch !== speechEpoch) {
       try {
+        audio.onended = null;
+        audio.onerror = null;
         audio.pause();
         audio.currentTime = 0;
       } catch {
@@ -378,7 +555,7 @@ export async function speakWithAiTts(
   options?.onLoading?.();
 
   try {
-    const entry = await fetchAiTtsClip(cleanText, voiceId, voiceKind);
+    const entry = await fetchAiTtsClip(cleanText, voiceId, voiceKind, undefined, pace);
     if (myEpoch !== speechEpoch) return;
     await playEntry(entry);
   } catch (err) {

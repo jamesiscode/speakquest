@@ -18,6 +18,11 @@ import {
   getRoomProgress,
   parsePortableBackupFile,
 } from '../utils/escapeProgress';
+import type {
+  PracticeAttempt,
+  SavedDictation,
+  StudentGamificationState,
+} from '../utils/studentProgress';
 
 interface DataPrivacyModalProps {
   open: boolean;
@@ -25,10 +30,16 @@ interface DataPrivacyModalProps {
   selectedLevel: Level;
   selectedVoiceId: string;
   escapeProgress: EscapeRoomProgressMap;
+  savedDictations: SavedDictation[];
+  attemptHistory: PracticeAttempt[];
+  gamification: StudentGamificationState;
   onImportBackup: (data: {
     selectedLevel: Level;
     selectedVoiceId: string | null;
     escapeProgress: EscapeRoomProgressMap;
+    savedDictations?: SavedDictation[];
+    attemptHistory?: PracticeAttempt[];
+    gamification?: StudentGamificationState;
   }) => void;
   onClearAllData: () => void;
 }
@@ -39,6 +50,9 @@ export function DataPrivacyModal({
   selectedLevel,
   selectedVoiceId,
   escapeProgress,
+  savedDictations,
+  attemptHistory,
+  gamification,
   onImportBackup,
   onClearAllData,
 }: DataPrivacyModalProps) {
@@ -86,11 +100,14 @@ export function DataPrivacyModal({
         selectedLevel,
         selectedVoiceId,
         escapeProgress,
+        savedDictations,
+        attemptHistory,
+        gamification,
       });
       const filename = downloadPortableBackup(backup);
       setStatusMessage({
         type: 'success',
-        text: `Downloaded "${filename}". Keep this file to restore your settings and Escape Room progress on any browser.`,
+        text: `Downloaded "${filename}". Keep this file to restore your settings, saved lists, stars & badges, practice history, and Escape Room progress on any browser.`,
       });
     } catch {
       setStatusMessage({
@@ -112,14 +129,25 @@ export function DataPrivacyModal({
         selectedLevel: restored.selectedLevel,
         selectedVoiceId: restored.selectedVoiceId,
         escapeProgress: restored.escapeProgress,
+        savedDictations: restored.savedDictations,
+        attemptHistory: restored.attemptHistory,
+        gamification: restored.gamification,
       });
       const restoredEscaped = ESCAPE_ROOMS.filter(
         (room) => getRoomProgress(restored.escapeProgress, room.id).escaped,
       ).length;
+      const listsPart =
+        restored.savedDictations !== undefined
+          ? `, ${restored.savedDictations.length} saved dictation list${restored.savedDictations.length === 1 ? '' : 's'}`
+          : '';
+      const historyPart =
+        restored.attemptHistory !== undefined
+          ? `, and ${restored.attemptHistory.length} practice record${restored.attemptHistory.length === 1 ? '' : 's'}`
+          : '';
       setConfirmClear(false);
       setStatusMessage({
         type: 'success',
-        text: `Restored settings (${restored.selectedLevel}) and ${restoredEscaped}/${ESCAPE_ROOMS.length} escaped rooms from your backup file.`,
+        text: `Restored settings (${restored.selectedLevel}), ${restoredEscaped}/${ESCAPE_ROOMS.length} escaped rooms${listsPart}${historyPart} from your backup file.`,
       });
     } catch (err) {
       setStatusMessage({
@@ -208,9 +236,13 @@ export function DataPrivacyModal({
         <div className="rounded-xl border border-slate-200 bg-slate-50/80 p-4 flex flex-wrap items-center justify-between gap-3 text-xs">
           <div className="space-y-0.5">
             <p className="font-semibold text-slate-900">Saved in This Browser Right Now</p>
-            <p className="text-slate-600">
+            <p className="text-slate-600 tabular-nums">
               Level: <strong>{selectedLevel}</strong> · Voice: <strong>{selectedVoiceId}</strong> ·{' '}
-              <strong>{escapedTotal}/{ESCAPE_ROOMS.length}</strong> Rooms Escaped ({startedTotal} started)
+              <strong>{gamification.stars}</strong> Stars ·{' '}
+              <strong>{gamification.badges.length}</strong> Badges ·{' '}
+              <strong>{escapedTotal}/{ESCAPE_ROOMS.length}</strong> Rooms Escaped ({startedTotal} started) ·{' '}
+              <strong>{savedDictations.length}</strong> Saved Lists ·{' '}
+              <strong>{attemptHistory.length}</strong> Practice Records
             </p>
           </div>
         </div>

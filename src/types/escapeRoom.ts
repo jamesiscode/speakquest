@@ -1,6 +1,6 @@
 import type { Level } from './readAloud';
 
-export type AppView = 'home' | 'practice' | 'escape-rooms';
+export type AppView = 'home' | 'practice' | 'escape-rooms' | 'dictation';
 
 export type EscapeRoomLockNumber = 1 | 2 | 3 | 4;
 

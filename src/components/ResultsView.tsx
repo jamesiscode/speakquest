@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertCircle,
   CheckCircle2,
+  Image as ImageIcon,
   Lightbulb,
   Loader2,
   Mic,
@@ -10,6 +11,7 @@ import {
   Sparkles,
   Volume2,
 } from 'lucide-react';
+import { countWords } from '../data/passages';
 import type {
   EvaluationResult,
   Passage,
@@ -27,6 +29,7 @@ import {
 import { ModelReadingPlayer } from './ModelReadingPlayer';
 import { LevelRubricBadge } from './SpokenFeedbackExtras';
 import { StarRating } from './StarRating';
+import { SummaryCardModal, type SummaryCardData } from './SummaryCardModal';
 
 interface ResultsViewProps {
   passage: Passage;
@@ -37,6 +40,7 @@ interface ResultsViewProps {
   onVoiceChange: (voiceId: string) => void;
   onRetrySamePassage: () => void;
   onBackToSelection: () => void;
+  streakDays?: number;
 }
 
 const CATEGORY_META: Record<
@@ -126,6 +130,7 @@ export function ResultsView({
   onVoiceChange,
   onRetrySamePassage,
   onBackToSelection,
+  streakDays = 1,
 }: ResultsViewProps) {
   const [speakingKey, setSpeakingKey] = useState<string | null>(null);
   const [loadingTtsKey, setLoadingTtsKey] = useState<string | null>(null);
@@ -134,6 +139,7 @@ export function ResultsView({
   const [activeWordIndex, setActiveWordIndex] = useState<number | null>(null);
   const [activeIssueKey, setActiveIssueKey] = useState<string | null>(null);
   const [activeCategoryFilter, setActiveCategoryFilter] = useState<WordIssueCategory | 'all'>('all');
+  const [summaryCardOpen, setSummaryCardOpen] = useState<boolean>(false);
 
   const passageSectionRef = useRef<HTMLDivElement | null>(null);
   const tokenRefs = useRef<Map<number, HTMLButtonElement>>(new Map());
@@ -446,6 +452,14 @@ export function ResultsView({
           <div className="flex flex-wrap items-center gap-3 shrink-0">
             <button
               type="button"
+              onClick={() => setSummaryCardOpen(true)}
+              className="inline-flex items-center gap-2 rounded-lg border border-emerald-300 bg-emerald-50 px-4 py-2.5 text-sm font-semibold text-emerald-900 transition-colors hover:bg-emerald-100 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-emerald-600 whitespace-nowrap shrink-0 cursor-pointer"
+            >
+              <ImageIcon className="h-4 w-4 text-emerald-700" aria-hidden="true" />
+              Save Summary Card for Google Classroom
+            </button>
+            <button
+              type="button"
               onClick={onRetrySamePassage}
               className="inline-flex items-center gap-2 rounded-lg bg-sky-600 px-5 py-2.5 text-sm font-semibold text-white transition-colors hover:bg-sky-700 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-sky-600 whitespace-nowrap shrink-0 cursor-pointer"
             >
@@ -577,7 +591,7 @@ export function ResultsView({
             <span
               title={
                 wordVoiceSource === 'ai'
-                  ? `Word played via ${wordModelUsed ?? 'gemini-3.8-flash-tts'}`
+                  ? `Word played via ${wordModelUsed ?? 'gemini-3.8-flash-lite-tts'}`
                   : 'Word played via browser fallback voice'
               }
               className={`inline-flex items-center rounded-md border px-2 py-0.5 text-[11px] font-semibold ${
@@ -1038,6 +1052,24 @@ export function ResultsView({
           Graded by {result.modelUsed}
         </p>
       )}
+
+      <SummaryCardModal
+        open={summaryCardOpen}
+        onClose={() => setSummaryCardOpen(false)}
+        summary={{
+          activityLabel: 'Read Aloud Studio',
+          level: passage.level,
+          title: passage.title,
+          scoreText: `${result.overallScore}/10 (${result.overallStars}/5 Stars)`,
+          starsEarned: 10,
+          streakDays: Math.max(1, streakDays),
+          correctionsStatus: `${countWords(passage.text)} words practiced · ${completionPercent}% passage coverage`,
+          highlightLine:
+            superWinsList.length > 0
+              ? `Super Win: "${superWinsList[0].word}" — ${superWinsList[0].praise}`
+              : result.summaryPraise,
+        } satisfies SummaryCardData}
+      />
     </div>
   );
 }

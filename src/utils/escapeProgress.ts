@@ -8,6 +8,18 @@ import type {
   SpokenSuperWin,
 } from '../types/escapeRoom';
 import type { Level } from '../types/readAloud';
+import {
+  clearStudentProgressStorage,
+  loadAttemptHistory,
+  loadGamificationState,
+  loadSavedDictations,
+  sanitizeAttemptHistory,
+  sanitizeGamificationState,
+  sanitizeSavedDictations,
+  type PracticeAttempt,
+  type SavedDictation,
+  type StudentGamificationState,
+} from './studentProgress';
 
 const KNOWN_ROOM_IDS = new Set(ESCAPE_ROOMS.map((room) => room.id));
 const UNSAFE_OBJECT_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
@@ -27,6 +39,9 @@ export interface HarbourReadPortableBackup {
     selectedVoiceId: string;
   };
   escapeProgress: EscapeRoomProgressMap;
+  savedDictations?: SavedDictation[];
+  attemptHistory?: PracticeAttempt[];
+  gamification?: StudentGamificationState;
 }
 
 export function getDefaultRoomProgress(): EscapeRoomProgress {
@@ -320,6 +335,9 @@ export function buildPortableBackup(params: {
   selectedLevel: Level;
   selectedVoiceId: string;
   escapeProgress: EscapeRoomProgressMap;
+  savedDictations?: SavedDictation[];
+  attemptHistory?: PracticeAttempt[];
+  gamification?: StudentGamificationState;
 }): HarbourReadPortableBackup {
   const cleanProgress: EscapeRoomProgressMap = {};
   for (const [roomId, item] of Object.entries(params.escapeProgress)) {
@@ -329,6 +347,15 @@ export function buildPortableBackup(params: {
       lock4Turns: (item.lock4Turns ?? []).map((t) => ({ ...t, audioUrl: null })),
     };
   }
+  const savedDictations = sanitizeSavedDictations(
+    params.savedDictations ?? loadSavedDictations(),
+  );
+  const attemptHistory = sanitizeAttemptHistory(
+    params.attemptHistory ?? loadAttemptHistory(),
+  );
+  const gamification = sanitizeGamificationState(
+    params.gamification ?? loadGamificationState(),
+  );
   return {
     schema: BACKUP_SCHEMA_V1,
     appName: 'HarbourRead',
@@ -339,6 +366,9 @@ export function buildPortableBackup(params: {
       selectedVoiceId: params.selectedVoiceId,
     },
     escapeProgress: cleanProgress,
+    savedDictations,
+    attemptHistory,
+    gamification,
   };
 }
 
@@ -362,6 +392,9 @@ export function parsePortableBackupFile(rawText: string): {
   selectedLevel: Level;
   selectedVoiceId: string | null;
   escapeProgress: EscapeRoomProgressMap;
+  savedDictations?: SavedDictation[];
+  attemptHistory?: PracticeAttempt[];
+  gamification?: StudentGamificationState;
   exportedAt: string | null;
 } {
   if (!rawText || rawText.length > 2_000_000) {
@@ -401,12 +434,27 @@ export function parsePortableBackupFile(rawText: string): {
       : null;
 
   const escapeProgress = sanitizeEscapeProgressMap(rec.escapeProgress);
+  const savedDictations =
+    rec.savedDictations !== undefined
+      ? sanitizeSavedDictations(rec.savedDictations)
+      : undefined;
+  const attemptHistory =
+    rec.attemptHistory !== undefined
+      ? sanitizeAttemptHistory(rec.attemptHistory)
+      : undefined;
+  const gamification =
+    rec.gamification !== undefined
+      ? sanitizeGamificationState(rec.gamification)
+      : undefined;
   const exportedAt = typeof rec.exportedAt === 'string' ? rec.exportedAt : null;
 
   return {
     selectedLevel,
     selectedVoiceId,
     escapeProgress,
+    savedDictations,
+    attemptHistory,
+    gamification,
     exportedAt,
   };
 }
@@ -420,4 +468,5 @@ export function clearAllBrowserData(): void {
   } catch {
     // Ignore storage removal errors
   }
+  clearStudentProgressStorage();
 }

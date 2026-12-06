@@ -28,6 +28,11 @@ function resolvePort(): number {
     const parsed = Number(process.argv[portFlagIdx + 1]);
     if (Number.isFinite(parsed) && parsed > 0) return parsed;
   }
+  const portEqArg = process.argv.find((arg) => arg.startsWith('--port='));
+  if (portEqArg) {
+    const parsed = Number(portEqArg.slice('--port='.length));
+    if (Number.isFinite(parsed) && parsed > 0) return parsed;
+  }
   const envPort = Number(process.env.PORT);
   const nginxPort = Number(process.env.NGINX_PORT);
   if (Number.isFinite(envPort) && envPort > 0 && envPort !== nginxPort) {
@@ -37,15 +42,10 @@ function resolvePort(): number {
 }
 
 const PORT = resolvePort();
-const MODEL_ID = 'gemini-3.8-flash';
-const FALLBACK_TEXT_MODEL_ID = 'gemini-4-hydrogen';
-const EVALUATE_MODEL_CHAIN = [
-  'gemini-3.8-flash',
-  'gemini-3.6-flash',
-  'gemini-4-hydrogen',
-  'gemini-3.5-flash-lite',
-] as const;
-const TTS_MODEL_CHAIN = ['gemini-3.8-flash-tts', 'gemini-3.8-flash-lite-tts'] as const;
+const MODEL_ID = 'gemini-4-hydrogen';
+const FALLBACK_TEXT_MODEL_ID = 'gemini-3.1-flash-lite';
+const EVALUATE_MODEL_CHAIN = ['gemini-4-hydrogen', 'gemini-3.1-flash-lite'] as const;
+const TTS_MODEL_CHAIN = ['gemini-3.8-flash-lite-tts', 'gemini-3.8-flash-tts'] as const;
 const TTS_DEFAULT_VOICE = 'Aoede';
 const MAX_TTS_CACHE_ITEMS = 120;
 const ALLOWED_LEVELS = new Set(['P1', 'P2', 'P3', 'P4', 'P5', 'P6']);
@@ -372,6 +372,10 @@ async function getVoicesCatalog(): Promise<{
 }
 
 const ttsCache = new Map<string, CachedTtsClip>();
+const ttsModelCooldownUntil = new Map<string, number>();
+
+let cachedAiInstance: { apiKey: string; client: GoogleGenAI } | null = null;
+let cachedTtsAiInstance: { apiKey: string; client: GoogleGenAI } | null = null;
 
 function getGeminiClient(): { client: GoogleGenAI | null; error?: string } {
   const apiKey = process.env.GEMINI_API_KEY?.trim();
@@ -382,15 +386,52 @@ function getGeminiClient(): { client: GoogleGenAI | null; error?: string } {
     };
   }
   try {
-    const client = new GoogleGenAI({
-      apiKey,
-      httpOptions: {
-        headers: {
-          'User-Agent': 'aistudio-build',
-        },
-      },
-    });
-    return { client };
+    if (!cachedAiInstance || cachedAiInstance.apiKey !== apiKey) {
+      cachedAiInstance = {
+        apiKey,
+        client: new GoogleGenAI({
+          apiKey,
+          httpOptions: {
+            headers: {
+              'User-Agent': 'aistudio-build',
+            },
+          },
+        }),
+      };
+    }
+    return { client: cachedAiInstance.client };
+  } catch (err) {
+    return {
+      client: null,
+      error: extractErrorDetails(err),
+    };
+  }
+}
+
+function getGeminiTtsClient(): { client: GoogleGenAI | null; error?: string } {
+  const apiKey = process.env.GEMINI_API_KEY?.trim();
+  if (!apiKey || apiKey === 'MY_GEMINI_API_KEY') {
+    return {
+      client: null,
+      error: 'process.env.GEMINI_API_KEY is missing or still set to the placeholder value.',
+    };
+  }
+  try {
+    if (!cachedTtsAiInstance || cachedTtsAiInstance.apiKey !== apiKey) {
+      cachedTtsAiInstance = {
+        apiKey,
+        client: new GoogleGenAI({
+          apiKey,
+          apiVersion: 'v1beta',
+          httpOptions: {
+            headers: {
+              'User-Agent': 'aistudio-build',
+            },
+          },
+        }),
+      };
+    }
+    return { client: cachedTtsAiInstance.client };
   } catch (err) {
     return {
       client: null,
@@ -797,6 +838,8 @@ async function createServer() {
       '/api/evaluate',
       '/api/evaluate-qa',
       '/api/evaluate-presentation',
+      '/api/dictation/extract',
+      '/api/dictation/grade',
       '/api/test-ai',
     ],
     requireClassAccessCode,
@@ -846,7 +889,7 @@ async function createServer() {
       };
 
       try {
-        const reply = await callTestModel(MODEL_ID, 5_000);
+        const reply = await callTestModel(MODEL_ID, 8_000);
         return res.json({ ok: true, model: MODEL_ID, reply: reply || 'OK' });
       } catch (primaryErr) {
         const status = getErrorStatus(primaryErr);
@@ -1048,12 +1091,12 @@ async function createServer() {
         const candidateModel = EVALUATE_MODEL_CHAIN[i];
         try {
           try {
-            responseText = await callEvaluateModel(candidateModel, 15_000, ThinkingLevel.MEDIUM);
+            responseText = await callEvaluateModel(candidateModel, 22_000, ThinkingLevel.MEDIUM);
           } catch (thinkingErr) {
             const errStatus = getErrorStatus(thinkingErr);
             const errMsg = extractErrorDetails(thinkingErr).toLowerCase();
             if (errStatus === 400 && errMsg.includes('thinking')) {
-              responseText = await callEvaluateModel(candidateModel, 14_000, ThinkingLevel.LOW);
+              responseText = await callEvaluateModel(candidateModel, 20_000, ThinkingLevel.LOW);
             } else {
               throw thinkingErr;
             }
@@ -1662,12 +1705,12 @@ async function createServer() {
         const candidateModel = EVALUATE_MODEL_CHAIN[i];
         try {
           try {
-            responseText = await callQaModel(candidateModel, 15_000, ThinkingLevel.MEDIUM);
+            responseText = await callQaModel(candidateModel, 22_000, ThinkingLevel.MEDIUM);
           } catch (thinkingErr) {
             const errStatus = getErrorStatus(thinkingErr);
             const errMsg = extractErrorDetails(thinkingErr).toLowerCase();
             if (errStatus === 400 && errMsg.includes('thinking')) {
-              responseText = await callQaModel(candidateModel, 14_000, ThinkingLevel.LOW);
+              responseText = await callQaModel(candidateModel, 20_000, ThinkingLevel.LOW);
             } else {
               throw thinkingErr;
             }
@@ -2007,12 +2050,12 @@ async function createServer() {
         const candidateModel = EVALUATE_MODEL_CHAIN[i];
         try {
           try {
-            responseText = await callPresentationModel(candidateModel, 20_000, true);
+            responseText = await callPresentationModel(candidateModel, 25_000, true);
           } catch (thinkingErr) {
             const errStatus = getErrorStatus(thinkingErr);
             const errMsg = extractErrorDetails(thinkingErr).toLowerCase();
             if (errStatus === 400 && errMsg.includes('thinking')) {
-              responseText = await callPresentationModel(candidateModel, 18_000, false);
+              responseText = await callPresentationModel(candidateModel, 22_000, false);
             } else {
               throw thinkingErr;
             }
@@ -2242,8 +2285,8 @@ async function createServer() {
 
   app.post('/api/tts', async (req, res) => {
     try {
-      const { client: ai, error: clientError } = getGeminiClient();
-      if (!ai) {
+      const { client: ttsAi, error: clientError } = getGeminiTtsClient();
+      if (!ttsAi) {
         return res.status(500).json({
           ok: false,
           error: clientError || 'GEMINI_API_KEY is not configured on the server.',
@@ -2276,7 +2319,8 @@ async function createServer() {
           ? 'library'
           : 'prebuilt');
 
-      const cacheKey = `${voiceKind}:${voiceId}:${rawText}`;
+      const pace: 'normal' | 'slow' = body?.pace === 'slow' ? 'slow' : 'normal';
+      const cacheKey = `${voiceKind}:${voiceId}:${pace}:${rawText}`;
       const cached = ttsCache.get(cacheKey);
       if (cached) {
         // Refresh LRU recency
@@ -2297,9 +2341,11 @@ async function createServer() {
         ? `Natural ${matchedVoice.accent} accent`
         : 'Natural English accent';
       const deliveryStyle =
-        wordCount <= 2
-          ? `${accentCue}, warm, slow, clear pronunciation of a single English word.`
-          : `${accentCue}, warm, clear, encouraging primary teacher speaking style at a steady pace with natural pauses at punctuation.`;
+        pace === 'slow'
+          ? `${accentCue}, warm, slow, extra-clear primary school dictation teacher voice, enunciating every word ending and pausing clearly between words and punctuation.`
+          : wordCount <= 2
+            ? `${accentCue}, warm, slow, clear pronunciation of a single English word.`
+            : `${accentCue}, warm, clear, encouraging primary teacher speaking style at a steady pace with natural pauses at punctuation.`;
 
       const voiceConfig =
         voiceKind === 'library'
@@ -2309,7 +2355,7 @@ async function createServer() {
       const callTtsModel = async (model: string, timeoutMs: number): Promise<CachedTtsClip> => {
         const response = await withTimeout(
           (signal) =>
-            ai.models.generateContent({
+            ttsAi.models.generateContent({
               model,
               contents: [
                 {
@@ -2348,18 +2394,28 @@ async function createServer() {
         return { audioBase64, mimeType, modelUsed: model };
       };
 
+      const now = Date.now();
+      const activeTtsCandidates = TTS_MODEL_CHAIN.filter(
+        (candidate) => (ttsModelCooldownUntil.get(candidate) ?? 0) <= now,
+      );
+      const modelsToTry =
+        activeTtsCandidates.length > 0 ? activeTtsCandidates : [...TTS_MODEL_CHAIN];
+
       let generated: CachedTtsClip | null = null;
       let lastErr: unknown = null;
 
-      for (let i = 0; i < TTS_MODEL_CHAIN.length; i++) {
-        const candidate = TTS_MODEL_CHAIN[i];
+      for (let i = 0; i < modelsToTry.length; i++) {
+        const candidate = modelsToTry[i];
         try {
-          generated = await callTtsModel(candidate, 14_000);
+          generated = await callTtsModel(candidate, 16_000);
           break;
         } catch (err) {
           lastErr = err;
           const status = getErrorStatus(err);
           const msg = extractErrorDetails(err).toLowerCase();
+          if (status === 429 || msg.includes('429') || msg.includes('resource_exhausted')) {
+            ttsModelCooldownUntil.set(candidate, Date.now() + 5 * 60_000);
+          }
           const shouldFallback =
             status === 503 ||
             status === 429 ||
@@ -2372,13 +2428,13 @@ async function createServer() {
             msg.includes('rate limit') ||
             msg.includes('timed out');
 
-          if (!shouldFallback || i >= TTS_MODEL_CHAIN.length - 1) {
+          if (!shouldFallback || i >= modelsToTry.length - 1) {
             throw err;
           }
           console.warn(
-            `TTS model ${candidate} failed (${msg}). Switching to ${TTS_MODEL_CHAIN[i + 1]}...`,
+            `TTS model ${candidate} failed (${msg}). Switching to ${modelsToTry[i + 1]}...`,
           );
-          await sleep(1000);
+          await sleep(600);
         }
       }
 
@@ -2412,6 +2468,756 @@ async function createServer() {
     }
   });
 
+  const SUPPORTED_DICTATION_IMAGE_MIME_TYPES = new Set(['image/jpeg', 'image/png', 'image/webp']);
+  const MAX_DICTATION_IMAGE_BASE64_LENGTH = 16_000_000;
+
+  const parseDictationImageInput = (
+    rawImageInput: unknown,
+    rawMimeType: unknown,
+  ): { imageBase64: string; mimeType: string } | { error: string; details: string } => {
+    const trimmed = typeof rawImageInput === 'string' ? rawImageInput.trim() : '';
+    let detectedDataUrlMime = '';
+    let imageBase64 = trimmed;
+
+    if (trimmed.startsWith('data:')) {
+      const commaIdx = trimmed.indexOf(',');
+      if (commaIdx !== -1) {
+        const header = trimmed.slice(5, commaIdx);
+        detectedDataUrlMime = header.split(';')[0].trim().toLowerCase();
+        imageBase64 = trimmed.slice(commaIdx + 1);
+      }
+    }
+    imageBase64 = imageBase64.replace(/\s+/g, '');
+
+    const candidateMime =
+      typeof rawMimeType === 'string' && rawMimeType.trim()
+        ? rawMimeType.split(';')[0].trim().toLowerCase()
+        : detectedDataUrlMime;
+    const normalizedMime = candidateMime === 'image/jpg' ? 'image/jpeg' : candidateMime;
+
+    if (!SUPPORTED_DICTATION_IMAGE_MIME_TYPES.has(normalizedMime)) {
+      return {
+        error: 'Unsupported image format. Please upload a JPEG, PNG, or WebP photo.',
+        details: `Unsupported mimeType "${candidateMime || 'missing'}". Allowed: image/jpeg, image/png, image/webp.`,
+      };
+    }
+    if (!imageBase64 || imageBase64.length < 64) {
+      return {
+        error: 'No readable image was received. Please upload or snap a photo first.',
+        details: `imageBase64 was empty or too short (${imageBase64.length} chars).`,
+      };
+    }
+    if (imageBase64.length > MAX_DICTATION_IMAGE_BASE64_LENGTH) {
+      return {
+        error: 'The uploaded photo is too large (max ~15MB base64). Please use a smaller photo.',
+        details: `imageBase64 length ${imageBase64.length} exceeds ${MAX_DICTATION_IMAGE_BASE64_LENGTH} chars.`,
+      };
+    }
+    return { imageBase64, mimeType: normalizedMime };
+  };
+
+  type ValidDictationErrorTag =
+    | 'missing-ed-s'
+    | 'silent-letter'
+    | 'vowel-swap'
+    | 'consonant-swap'
+    | 'capital-punctuation'
+    | 'missing-or-extra-word'
+    | 'spelling';
+
+  const DICTATION_ERROR_TAG_LABELS: Record<ValidDictationErrorTag, string> = {
+    'missing-ed-s': 'Missing -ed / -s Ending',
+    'silent-letter': 'Silent Letter',
+    'vowel-swap': 'Vowel Swap',
+    'consonant-swap': 'Consonant Swap',
+    'capital-punctuation': 'Capital & Punctuation',
+    'missing-or-extra-word': 'Missing or Extra Word',
+    spelling: 'Spelling Slip',
+  };
+
+  const buildFallbackWordDiffs = (
+    targetText: string,
+    studentText: string,
+  ): Array<{ target: string; heardOrTyped: string; status: 'correct' | 'wrong' | 'missing' | 'extra' }> => {
+    const targetTokens = targetText.split(/\s+/).filter(Boolean);
+    const studentTokens = studentText.split(/\s+/).filter(Boolean);
+    const m = targetTokens.length;
+    const n = studentTokens.length;
+    if (m === 0 && n === 0) return [];
+    if (m > 350 || n > 350) {
+      return targetTokens.map((tok, i) => {
+        const sTok = studentTokens[i] ?? '';
+        return {
+          target: tok,
+          heardOrTyped: sTok,
+          status: sTok === tok ? 'correct' : sTok ? 'wrong' : 'missing',
+        };
+      });
+    }
+
+    const dp: number[][] = Array.from({ length: m + 1 }, () => Array<number>(n + 1).fill(0));
+    for (let i = m - 1; i >= 0; i--) {
+      for (let j = n - 1; j >= 0; j--) {
+        if (targetTokens[i] === studentTokens[j]) {
+          dp[i][j] = 1 + dp[i + 1][j + 1];
+        } else {
+          dp[i][j] = Math.max(dp[i + 1][j], dp[i][j + 1]);
+        }
+      }
+    }
+
+    const diffs: Array<{ target: string; heardOrTyped: string; status: 'correct' | 'wrong' | 'missing' | 'extra' }> = [];
+    let i = 0;
+    let j = 0;
+    while (i < m && j < n) {
+      if (targetTokens[i] === studentTokens[j]) {
+        diffs.push({ target: targetTokens[i], heardOrTyped: studentTokens[j], status: 'correct' });
+        i++;
+        j++;
+      } else if (dp[i + 1][j] === dp[i][j + 1]) {
+        diffs.push({ target: targetTokens[i], heardOrTyped: studentTokens[j], status: 'wrong' });
+        i++;
+        j++;
+      } else if (dp[i + 1][j] > dp[i][j + 1]) {
+        diffs.push({ target: targetTokens[i], heardOrTyped: '', status: 'missing' });
+        i++;
+      } else {
+        diffs.push({ target: '', heardOrTyped: studentTokens[j], status: 'extra' });
+        j++;
+      }
+    }
+    while (i < m) {
+      diffs.push({ target: targetTokens[i], heardOrTyped: '', status: 'missing' });
+      i++;
+    }
+    while (j < n) {
+      diffs.push({ target: '', heardOrTyped: studentTokens[j], status: 'extra' });
+      j++;
+    }
+    return diffs;
+  };
+
+  app.post('/api/dictation/extract', async (req, res) => {
+    try {
+      const { client: ai, error: clientError } = getGeminiClient();
+      if (!ai) {
+        return res.status(500).json({
+          error: 'The Gemini API key is not configured on the server yet.',
+          details: clientError || 'process.env.GEMINI_API_KEY is missing or still set to the placeholder value.',
+        });
+      }
+
+      const body = req.body as Record<string, unknown> | undefined;
+      if (!body || typeof body !== 'object') {
+        return res.status(400).json({
+          error: 'Invalid request payload.',
+          details: 'Request body must be a JSON object.',
+        });
+      }
+
+      const parsedImage = parseDictationImageInput(body.imageBase64, body.mimeType);
+      if ('error' in parsedImage) {
+        return res.status(400).json(parsedImage);
+      }
+
+      const extractPrompt = [
+        'Extract ONLY the English dictation words, phrases, or passage from this Hong Kong primary school worksheet photo.',
+        '',
+        'STRICT EXTRACTION RULES:',
+        '1. Ignore Chinese headers, instructions, school names, dates, page numbers, teacher ticks/stamps, score boxes, or student name/class lines.',
+        '2. Decide whether the worksheet shows:',
+        '   - "word-list": a list of vocabulary words or short phrases (put each item on its own newline in "extractedText", stripping leading item numbers like "1.", "(1)", or bullet dots).',
+        '   - "passage": connected sentences or a paragraph (preserve exact English wording, capitals, and punctuation in "extractedText").',
+        '3. Keep the English spelling and punctuation faithful to the printed worksheet.',
+        '4. Suggest a short, kid-friendly English title in "suggestedTitle" (3-6 words, e.g. "Unit 4 Weather Vocabulary" or "Trip to Ocean Park").',
+        '5. If there is no readable English dictation text in the photo, return "" for "extractedText".',
+        '',
+        'Return ONLY valid JSON with these exact keys:',
+        '{',
+        '  "extractedText": "clean English words separated by \\n or clean English passage",',
+        '  "detectedMode": "passage" | "word-list",',
+        '  "suggestedTitle": "short English title"',
+        '}',
+      ].join('\n');
+
+      const systemInstructionText =
+        'You are an accurate OCR assistant for Hong Kong primary school English dictation handouts (默書紙). Extract only the clean English dictation target text and ignore Chinese headers, dates, page numbers, teacher marks, and student name lines.';
+
+      const callExtractModel = async (
+        model: string,
+        timeoutMs: number,
+        useLowThinking: boolean,
+      ) => {
+        const config: Record<string, unknown> = {
+          systemInstruction: systemInstructionText,
+          responseMimeType: 'application/json',
+        };
+        if (useLowThinking) {
+          config.thinkingConfig = { thinkingLevel: ThinkingLevel.LOW };
+        }
+        const response = await withTimeout(
+          (signal) =>
+            ai.models.generateContent({
+              model,
+              contents: {
+                parts: [
+                  {
+                    inlineData: {
+                      mimeType: parsedImage.mimeType,
+                      data: parsedImage.imageBase64,
+                    },
+                  },
+                  { text: extractPrompt },
+                ],
+              },
+              config: {
+                ...config,
+                abortSignal: signal,
+              },
+            }),
+          timeoutMs,
+          `Gemini dictation OCR (${model})`,
+        );
+        return (response.text ?? '').trim();
+      };
+
+      let responseText = '';
+      let modelUsed = '';
+      let lastModelErr: unknown = null;
+
+      for (let i = 0; i < EVALUATE_MODEL_CHAIN.length; i++) {
+        const candidateModel = EVALUATE_MODEL_CHAIN[i];
+        try {
+          try {
+            responseText = await callExtractModel(candidateModel, 20_000, true);
+          } catch (thinkingErr) {
+            const errStatus = getErrorStatus(thinkingErr);
+            const errMsg = extractErrorDetails(thinkingErr).toLowerCase();
+            if (errStatus === 400 && errMsg.includes('thinking')) {
+              responseText = await callExtractModel(candidateModel, 18_000, false);
+            } else {
+              throw thinkingErr;
+            }
+          }
+          modelUsed = candidateModel;
+          break;
+        } catch (modelErr) {
+          lastModelErr = modelErr;
+          const status = getErrorStatus(modelErr);
+          const msg = extractErrorDetails(modelErr).toLowerCase();
+          const shouldSwitch =
+            status === 503 ||
+            status === 429 ||
+            status === 500 ||
+            status === 404 ||
+            msg.includes('503') ||
+            msg.includes('429') ||
+            msg.includes('500') ||
+            msg.includes('unavailable') ||
+            msg.includes('resource_exhausted') ||
+            msg.includes('rate limit') ||
+            msg.includes('timed out');
+
+          const hasNext = i < EVALUATE_MODEL_CHAIN.length - 1;
+          if (!shouldSwitch || !hasNext) {
+            throw modelErr;
+          }
+          console.warn(
+            `Dictation extract model ${candidateModel} failed (status=${status ?? 'unknown'}, msg=${msg}). Switching to ${EVALUATE_MODEL_CHAIN[i + 1]}...`,
+          );
+          await sleep(1000);
+        }
+      }
+
+      if (!responseText) {
+        if (lastModelErr) throw lastModelErr;
+        return res.status(502).json({
+          error: 'Could not read the dictation handout right now. Please try again.',
+          details: 'Model returned empty response.text.',
+        });
+      }
+
+      const parsed = parseModelJsonObject(responseText);
+      if (!parsed) {
+        return res.status(502).json({
+          error: 'The handout reader returned invalid JSON. Please try again.',
+          details: 'Model JSON output could not be parsed as an object.',
+        });
+      }
+
+      const extractedText =
+        typeof parsed.extractedText === 'string' ? parsed.extractedText.trim().slice(0, 1500) : '';
+      if (!extractedText) {
+        return res.status(422).json({
+          error: 'No clear English dictation text was found in that photo. Please take a sharper, closer picture of the English section.',
+          details: 'extractedText was empty after OCR.',
+        });
+      }
+
+      const detectedMode: 'passage' | 'word-list' =
+        parsed.detectedMode === 'word-list'
+          ? 'word-list'
+          : parsed.detectedMode === 'passage'
+            ? 'passage'
+            : extractedText.includes('\n') && !/[.!?]/.test(extractedText)
+              ? 'word-list'
+              : 'passage';
+
+      const suggestedTitle =
+        typeof parsed.suggestedTitle === 'string' && parsed.suggestedTitle.trim()
+          ? parsed.suggestedTitle.trim().slice(0, 80)
+          : detectedMode === 'word-list'
+            ? 'My Dictation Word List'
+            : 'My Dictation Passage';
+
+      return res.status(200).json({
+        ok: true,
+        extractedText,
+        detectedMode,
+        suggestedTitle,
+        modelUsed,
+      });
+    } catch (err) {
+      console.error('Dictation extract error:', err);
+      const details = extractErrorDetails(err);
+      if (isRateLimitError(err)) {
+        return res.status(429).json({
+          error: 'Our handout reader is busy right now (rate limit). Please wait a few seconds and try again.',
+          details,
+        });
+      }
+      const status = getErrorStatus(err);
+      if (status === 400 || status === 403) {
+        return res.status(status).json({
+          error: 'Gemini rejected the handout OCR request or API key.',
+          details,
+        });
+      }
+      return res.status(500).json({
+        error: 'Something went wrong while reading the handout photo. Please try again.',
+        details,
+      });
+    }
+  });
+
+  app.post('/api/dictation/grade', async (req, res) => {
+    try {
+      const { client: ai, error: clientError } = getGeminiClient();
+      if (!ai) {
+        return res.status(500).json({
+          error: 'The Gemini API key is not configured on the server yet.',
+          details: clientError || 'process.env.GEMINI_API_KEY is missing or still set to the placeholder value.',
+        });
+      }
+
+      const body = req.body as Record<string, unknown> | undefined;
+      if (!body || typeof body !== 'object') {
+        return res.status(400).json({
+          error: 'Invalid request payload.',
+          details: 'Request body must be a JSON object.',
+        });
+      }
+
+      const level = typeof body.level === 'string' ? body.level.trim() : '';
+      const mode = typeof body.mode === 'string' ? body.mode.trim() : '';
+      const targetText = typeof body.targetText === 'string' ? body.targetText.trim() : '';
+      const submissionType = typeof body.submissionType === 'string' ? body.submissionType.trim() : '';
+      const typedText = typeof body.typedText === 'string' ? body.typedText.trim() : '';
+
+      if (!ALLOWED_LEVELS.has(level)) {
+        return res.status(400).json({
+          error: 'Invalid primary level selected.',
+          details: `Unsupported level "${level}". Expected P1, P2, P3, P4, P5, or P6.`,
+        });
+      }
+      if (mode !== 'passage' && mode !== 'word-list') {
+        return res.status(400).json({
+          error: 'Invalid dictation mode.',
+          details: `Unsupported mode "${mode}". Expected "passage" or "word-list".`,
+        });
+      }
+      if (!targetText || targetText.length > 1500) {
+        return res.status(400).json({
+          error: 'Target dictation text is missing or too long.',
+          details: 'targetText is empty or exceeds 1500 characters.',
+        });
+      }
+      if (submissionType !== 'typed' && submissionType !== 'photo') {
+        return res.status(400).json({
+          error: 'Invalid submission type.',
+          details: `Unsupported submissionType "${submissionType}". Expected "typed" or "photo".`,
+        });
+      }
+
+      let parsedPhoto: { imageBase64: string; mimeType: string } | null = null;
+      if (submissionType === 'typed') {
+        if (!typedText || typedText.length > 2500) {
+          return res.status(400).json({
+            error: 'Please type your dictation answer before submitting.',
+            details: 'typedText is empty or exceeds 2500 characters.',
+          });
+        }
+      } else {
+        const photoCheck = parseDictationImageInput(body.imageBase64, body.mimeType);
+        if ('error' in photoCheck) {
+          return res.status(400).json(photoCheck);
+        }
+        parsedPhoto = photoCheck;
+      }
+
+      const levelProfile = getLevelGradingProfile(level);
+      const isLowerPrimary = level === 'P1' || level === 'P2';
+
+      const gradePrompt = [
+        `Grade this Hong Kong ${levelProfile.bandLabel} student's English Dictation (${mode}) under ${levelProfile.rubricBadgeLabel}.`,
+        `Age-calibrated encouragement tone: ${levelProfile.readAloudExpectation}`,
+        '',
+        `TARGET DICTATION TEXT (${mode}):`,
+        '"""',
+        targetText,
+        '"""',
+        '',
+        submissionType === 'photo'
+          ? [
+              'SUBMISSION TYPE: HANDWRITTEN PAPER PHOTO.',
+              'CRITICAL HANDWRITING TRANSCRIPTION RULE:',
+              '- First, carefully read the student\'s handwritten English on the paper photo and record it in "transcribedStudentText" EXACTLY as written.',
+              '- DO NOT silently auto-correct spelling mistakes, missing "-ed" or "-s" endings, swapped vowels/consonants, wrong capital letters, or missing/wrong punctuation!',
+              '- Ignore any Chinese headers, date lines, student name/class, or grid numbers; transcribe only the English dictation lines the student wrote.',
+            ].join('\n')
+          : [
+              'SUBMISSION TYPE: TYPED TEXT.',
+              'STUDENT TYPED TEXT (use this exact text verbatim as "transcribedStudentText"):',
+              '"""',
+              typedText,
+              '"""',
+            ].join('\n'),
+        '',
+        'GRADING & DIAGNOSTIC TAGGING RULES:',
+        '1. Compare "transcribedStudentText" word-by-word against the TARGET DICTATION TEXT.',
+        mode === 'word-list'
+          ? '2. For a word-list, match each dictated word/phrase in order (ignoring harmless extra blank lines or item numbering if present).'
+          : '2. For a passage, check spelling, endings, capitalization, punctuation (.,?!\'"\'), and missing/extra words.',
+        '3. Tag EVERY mistake with ONE of these exact "tag" values:',
+        '   - "missing-ed-s": dropped or wrong -ed / -s / -es / -ing verb/plural ending (e.g. "walk" for "walked", "book" for "books").',
+        '   - "silent-letter": dropped or misplaced silent letter (e.g. "lisen" for "listen", "nite" for "night", "iland" for "island", "clim" for "climb").',
+        '   - "vowel-swap": confused vowel sound/letter (e.g. "ship" for "sheep", "man" for "men", "botle" or "frend").',
+        '   - "consonant-swap": confused consonant/cluster (e.g. b/d, l/r, v/w, f/th, c/s, missing final -t/-d/-k).',
+        '   - "capital-punctuation": missing or wrong capital letter, full stop, comma, question mark, exclamation mark, or apostrophe.',
+        '   - "missing-or-extra-word": omitted a target word or inserted an extra word.',
+        '   - "spelling": any other spelling error (e.g. double letters, letter order swap).',
+        '4. For each mistake, write:',
+        '   - "tagLabel": short friendly badge label (e.g. "Missing -ed Ending", "Silent Letter", "Vowel Swap", "Consonant Swap", "Capital & Punctuation", "Missing Word", "Spelling Slip").',
+        `   - "explanation": 1 clear, encouraging ${isLowerPrimary ? 'extra-gentle P1-P2 ' : ''}kid-friendly sentence showing what changed.`,
+        '   - "tip": 1 tiny phonics, chunking, or memory trick so the student remembers it next time.',
+        '5. Populate "wordDiffs" sequentially aligning target tokens and student tokens with status "correct" | "wrong" | "missing" | "extra".',
+        '6. Highlight 1–3 concrete "superWins" (specific tricky words, endings, or punctuation the student spelled or wrote accurately).',
+        '7. Compute "accuracyPercent" (integer 0-100), "overallScore" (number 0-10 with 1 decimal max, matching accuracy), and "overallStars" (0.5-5.0 in 0.5 steps, or 0 if blank).',
+        '',
+        'Return ONLY valid JSON with these exact keys:',
+        '{',
+        '  "accuracyPercent": integer 0-100,',
+        '  "overallScore": number 0-10,',
+        '  "overallStars": number 0-5 in 0.5 steps,',
+        '  "transcribedStudentText": "exact verbatim text written or typed by the student",',
+        '  "summaryPraise": "1 warm, encouraging sentence tailored to the student\'s grade level",',
+        '  "shortTip": "1 concise, actionable study tip for their next dictation",',
+        '  "mistakes": [',
+        '    {',
+        '      "targetWord": "exact target word or punctuation context",',
+        '      "studentAttempt": "what the student wrote or (missing)",',
+        '      "tag": "missing-ed-s" | "silent-letter" | "vowel-swap" | "consonant-swap" | "capital-punctuation" | "missing-or-extra-word" | "spelling",',
+        '      "tagLabel": "friendly badge label",',
+        '      "explanation": "1 short kid-friendly explanation",',
+        '      "tip": "1 short phonics or spelling memory tip"',
+        '    }',
+        '  ],',
+        '  "wordDiffs": [',
+        '    {',
+        '      "target": "target token or empty string if extra",',
+        '      "heardOrTyped": "student token or empty string if missing",',
+        '      "status": "correct" | "wrong" | "missing" | "extra"',
+        '    }',
+        '  ],',
+        '  "superWins": [',
+        '    { "label": "Short Win Title", "detail": "Concrete praise on a word or skill nailed" }',
+        '  ]',
+        '}',
+      ].join('\n');
+
+      const systemInstructionText = `Act as a kind, sharp-eyed Hong Kong ${levelProfile.bandLabel} English teacher grading a weekly dictation (默書) under ${levelProfile.rubricBadgeLabel}. When reading handwriting from a photo, transcribe EVERY character and punctuation mark literally as written without auto-correcting errors. Provide accurate word-by-word diffs, clear HK ESL diagnostic tags, and joyful, age-calibrated encouragement.`;
+
+      const parts =
+        submissionType === 'photo' && parsedPhoto
+          ? [
+              {
+                inlineData: {
+                  mimeType: parsedPhoto.mimeType,
+                  data: parsedPhoto.imageBase64,
+                },
+              },
+              { text: gradePrompt },
+            ]
+          : [{ text: gradePrompt }];
+
+      const callGradeModel = async (
+        model: string,
+        timeoutMs: number,
+        useLowThinking: boolean,
+      ) => {
+        const config: Record<string, unknown> = {
+          systemInstruction: systemInstructionText,
+          responseMimeType: 'application/json',
+        };
+        if (useLowThinking) {
+          config.thinkingConfig = { thinkingLevel: ThinkingLevel.LOW };
+        }
+        const response = await withTimeout(
+          (signal) =>
+            ai.models.generateContent({
+              model,
+              contents: { parts },
+              config: {
+                ...config,
+                abortSignal: signal,
+              },
+            }),
+          timeoutMs,
+          `Gemini dictation grading (${model})`,
+        );
+        return (response.text ?? '').trim();
+      };
+
+      let responseText = '';
+      let modelUsed = '';
+      let lastModelErr: unknown = null;
+
+      for (let i = 0; i < EVALUATE_MODEL_CHAIN.length; i++) {
+        const candidateModel = EVALUATE_MODEL_CHAIN[i];
+        try {
+          try {
+            responseText = await callGradeModel(candidateModel, 25_000, true);
+          } catch (thinkingErr) {
+            const errStatus = getErrorStatus(thinkingErr);
+            const errMsg = extractErrorDetails(thinkingErr).toLowerCase();
+            if (errStatus === 400 && errMsg.includes('thinking')) {
+              responseText = await callGradeModel(candidateModel, 22_000, false);
+            } else {
+              throw thinkingErr;
+            }
+          }
+          modelUsed = candidateModel;
+          break;
+        } catch (modelErr) {
+          lastModelErr = modelErr;
+          const status = getErrorStatus(modelErr);
+          const msg = extractErrorDetails(modelErr).toLowerCase();
+          const shouldSwitch =
+            status === 503 ||
+            status === 429 ||
+            status === 500 ||
+            status === 404 ||
+            msg.includes('503') ||
+            msg.includes('429') ||
+            msg.includes('500') ||
+            msg.includes('unavailable') ||
+            msg.includes('resource_exhausted') ||
+            msg.includes('rate limit') ||
+            msg.includes('timed out');
+
+          const hasNext = i < EVALUATE_MODEL_CHAIN.length - 1;
+          if (!shouldSwitch || !hasNext) {
+            throw modelErr;
+          }
+          console.warn(
+            `Dictation grade model ${candidateModel} failed (status=${status ?? 'unknown'}, msg=${msg}). Switching to ${EVALUATE_MODEL_CHAIN[i + 1]}...`,
+          );
+          await sleep(1000);
+        }
+      }
+
+      if (!responseText) {
+        if (lastModelErr) throw lastModelErr;
+        return res.status(502).json({
+          error: 'The dictation grader returned an empty response. Please try again.',
+          details: 'Model returned empty response.text.',
+        });
+      }
+
+      const parsed = parseModelJsonObject(responseText);
+      if (!parsed) {
+        return res.status(502).json({
+          error: 'The dictation grader returned invalid JSON. Please try again.',
+          details: 'Model JSON output could not be parsed as an object.',
+        });
+      }
+
+      const transcribedStudentText =
+        submissionType === 'typed'
+          ? typedText
+          : typeof parsed.transcribedStudentText === 'string'
+            ? parsed.transcribedStudentText.trim().slice(0, 2500)
+            : '';
+
+      const validTags = new Set<ValidDictationErrorTag>([
+        'missing-ed-s',
+        'silent-letter',
+        'vowel-swap',
+        'consonant-swap',
+        'capital-punctuation',
+        'missing-or-extra-word',
+        'spelling',
+      ]);
+
+      const mistakes: Array<{
+        id: string;
+        targetWord: string;
+        studentAttempt: string;
+        tag: ValidDictationErrorTag;
+        tagLabel: string;
+        explanation: string;
+        tip: string;
+      }> = [];
+
+      if (Array.isArray(parsed.mistakes)) {
+        for (const item of parsed.mistakes) {
+          if (!item || typeof item !== 'object' || Array.isArray(item)) continue;
+          const rec = item as Record<string, unknown>;
+          const targetWord = typeof rec.targetWord === 'string' ? rec.targetWord.trim() : '';
+          if (!targetWord) continue;
+          const rawTag = typeof rec.tag === 'string' ? rec.tag.trim().toLowerCase() : '';
+          const tag: ValidDictationErrorTag = validTags.has(rawTag as ValidDictationErrorTag)
+            ? (rawTag as ValidDictationErrorTag)
+            : 'spelling';
+          const studentAttempt =
+            typeof rec.studentAttempt === 'string' && rec.studentAttempt.trim()
+              ? rec.studentAttempt.trim()
+              : '(missing)';
+          mistakes.push({
+            id: `mistake-${mistakes.length + 1}`,
+            targetWord,
+            studentAttempt,
+            tag,
+            tagLabel:
+              typeof rec.tagLabel === 'string' && rec.tagLabel.trim()
+                ? rec.tagLabel.trim()
+                : DICTATION_ERROR_TAG_LABELS[tag],
+            explanation:
+              typeof rec.explanation === 'string' && rec.explanation.trim()
+                ? rec.explanation.trim()
+                : `Check the letters in "${targetWord}" carefully.`,
+            tip:
+              typeof rec.tip === 'string' && rec.tip.trim()
+                ? rec.tip.trim()
+                : `Break "${targetWord}" into smaller sound chunks when practicing.`,
+          });
+          if (mistakes.length >= 60) break;
+        }
+      }
+
+      const validStatuses = new Set(['correct', 'wrong', 'missing', 'extra']);
+      const parsedWordDiffs: Array<{
+        target: string;
+        heardOrTyped: string;
+        status: 'correct' | 'wrong' | 'missing' | 'extra';
+      }> = [];
+
+      if (Array.isArray(parsed.wordDiffs)) {
+        for (const item of parsed.wordDiffs) {
+          if (!item || typeof item !== 'object' || Array.isArray(item)) continue;
+          const rec = item as Record<string, unknown>;
+          const rawStatus = typeof rec.status === 'string' ? rec.status.trim().toLowerCase() : '';
+          if (!validStatuses.has(rawStatus)) continue;
+          const status = rawStatus as 'correct' | 'wrong' | 'missing' | 'extra';
+          const target = typeof rec.target === 'string' ? rec.target.trim() : '';
+          const heardOrTyped = typeof rec.heardOrTyped === 'string' ? rec.heardOrTyped.trim() : '';
+          if (!target && !heardOrTyped) continue;
+          parsedWordDiffs.push({ target, heardOrTyped, status });
+          if (parsedWordDiffs.length >= 250) break;
+        }
+      }
+
+      const wordDiffs =
+        parsedWordDiffs.length > 0
+          ? parsedWordDiffs
+          : buildFallbackWordDiffs(targetText, transcribedStudentText);
+
+      const fallbackAccuracy =
+        wordDiffs.length > 0
+          ? Math.round(
+              (wordDiffs.filter((d) => d.status === 'correct').length / wordDiffs.length) * 100,
+            )
+          : transcribedStudentText
+            ? 80
+            : 0;
+      const accuracyPercent = clampScore(parsed.accuracyPercent, 0, 100, fallbackAccuracy);
+      const fallbackScore = Math.round((accuracyPercent / 10) * 10) / 10;
+      const overallScore =
+        typeof parsed.overallScore === 'number' && Number.isFinite(parsed.overallScore)
+          ? Math.round(Math.min(10, Math.max(0, parsed.overallScore)) * 10) / 10
+          : fallbackScore;
+      const minStars = accuracyPercent === 0 ? 0 : 0.5;
+      const overallStars = clampStars(parsed.overallStars, (overallScore / 10) * 5, minStars);
+
+      const superWins = sanitizeSpokenSuperWins(parsed.superWins);
+      if (superWins.length === 0 && accuracyPercent >= 50) {
+        superWins.push({
+          label: 'Dictation Effort',
+          detail:
+            accuracyPercent >= 90
+              ? 'Strong spelling accuracy across your dictation!'
+              : 'Great focus tackling tricky dictation words!',
+        });
+      }
+
+      const summaryPraise =
+        typeof parsed.summaryPraise === 'string' && parsed.summaryPraise.trim()
+          ? parsed.summaryPraise.trim()
+          : accuracyPercent >= 90
+            ? 'Fantastic dictation work—your spelling and endings look super sharp!'
+            : 'Nice effort on your weekly dictation! Review the tricky spots below and try once more.';
+
+      const shortTip =
+        typeof parsed.shortTip === 'string' && parsed.shortTip.trim()
+          ? parsed.shortTip.trim()
+          : 'Sound out each word slowly and double-check word endings (-ed, -s) and punctuation.';
+
+      return res.status(200).json({
+        accuracyPercent,
+        overallScore,
+        overallStars,
+        rubricLabel: levelProfile.rubricBadgeLabel,
+        transcribedStudentText,
+        summaryPraise,
+        shortTip,
+        mistakes,
+        wordDiffs,
+        superWins,
+        modelUsed,
+      });
+    } catch (err) {
+      console.error('Dictation grade error:', err);
+      const details = extractErrorDetails(err);
+      if (isRateLimitError(err)) {
+        return res.status(429).json({
+          error: 'Our dictation coach is busy right now (rate limit). Please wait a few seconds and try again.',
+          details,
+        });
+      }
+      const status = getErrorStatus(err);
+      if (status === 400 || status === 403) {
+        return res.status(status).json({
+          error: 'Gemini rejected the dictation grading request or API key.',
+          details,
+        });
+      }
+      return res.status(500).json({
+        error: 'Something went wrong while grading your dictation. Please try again.',
+        details,
+      });
+    }
+  });
+
   app.all('/api/*', (_req, res) => {
     res.status(404).json({
       error: 'API route not found.',
@@ -2420,30 +3226,21 @@ async function createServer() {
   });
 
   const httpServer = http.createServer(app);
+  let viteServer: { middlewares: express.RequestHandler; close: () => Promise<void> } | null = null;
 
   if (process.env.NODE_ENV !== 'production') {
-    const vitePromise = import('vite').then(({ createServer: createViteServer }) =>
-      createViteServer({
-        server: {
-          middlewareMode: true,
-          hmr: process.env.DISABLE_HMR === 'true' ? false : { server: httpServer },
-        },
-        appType: 'spa',
-      }),
-    );
-
-    vitePromise.catch((err) => {
-      console.error('Failed to initialize Vite middleware:', err);
+    const { createServer: createViteServer } = await import('vite');
+    const disableHmr = process.env.DISABLE_HMR === 'true';
+    const vite = await createViteServer({
+      server: {
+        middlewareMode: true,
+        hmr: disableHmr ? false : true,
+        ws: disableHmr ? false : { server: httpServer },
+      },
+      appType: 'spa',
     });
-
-    app.use(async (req, res, next) => {
-      try {
-        const vite = await vitePromise;
-        vite.middlewares(req, res, next);
-      } catch (err) {
-        next(err);
-      }
-    });
+    viteServer = vite;
+    app.use(vite.middlewares);
   } else {
     const distDir = path.resolve(__dirname, 'dist');
     if (fs.existsSync(distDir)) {
@@ -2487,6 +3284,24 @@ async function createServer() {
     console.error('HTTP server error:', err);
     process.exit(1);
   });
+
+  let shuttingDown = false;
+  const shutdown = (signal: string) => {
+    if (shuttingDown) return;
+    shuttingDown = true;
+    console.log(`Received ${signal}, shutting down SpeakQuest HK server...`);
+    const forceExitTimer = setTimeout(() => process.exit(0), 2000);
+    forceExitTimer.unref();
+    httpServer.close(() => {
+      if (viteServer) {
+        void viteServer.close().finally(() => process.exit(0));
+      } else {
+        process.exit(0);
+      }
+    });
+  };
+  process.once('SIGTERM', () => shutdown('SIGTERM'));
+  process.once('SIGINT', () => shutdown('SIGINT'));
 
   httpServer.listen(PORT, '0.0.0.0', () => {
     console.log(`SpeakQuest HK unified server listening on http://0.0.0.0:${PORT}`);

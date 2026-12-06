@@ -137,6 +137,7 @@ interface ReadAloudStudioProps {
   asideTopContent?: ReactNode;
   showHarbourIllustration?: boolean;
   resetSignal?: number;
+  streakDays?: number;
 }
 
 export function ReadAloudStudio({
@@ -153,6 +154,7 @@ export function ReadAloudStudio({
   asideTopContent,
   showHarbourIllustration = true,
   resetSignal = 0,
+  streakDays = 1,
 }: ReadAloudStudioProps) {
   const [phase, setPhase] = useState<PracticePhase>('idle');
   const [showFullAssessment, setShowFullAssessment] = useState<boolean>(false);
@@ -638,6 +640,7 @@ export function ReadAloudStudio({
             onVoiceChange={onVoiceChange}
             onRetrySamePassage={() => resetSession('preparing')}
             onBackToSelection={() => resetSession('idle')}
+            streakDays={streakDays}
           />
         )}
       </div>

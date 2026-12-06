@@ -1,3 +1,4 @@
+import { useState } from 'react';
 import { ArrowRight, CheckCircle2, Download, LockOpen, ShieldCheck, Trash2 } from 'lucide-react';
 import { ESCAPE_ROOMS } from '../data/escapeRooms';
 import { LEVEL_INFO } from '../data/passages';
@@ -11,104 +12,83 @@ interface LandingHomeProps {
   progressMap: EscapeRoomProgressMap;
   onStartPractice: () => void;
   onStartEscapeRooms: () => void;
+  onStartDictation: () => void;
   onOpenGuide: () => void;
   onOpenPrivacyBackup: () => void;
   onRequestResetData: () => void;
 }
 
+type ActivityMode = 'dictation' | 'practice' | 'escape-rooms';
+
 interface LevelCardConfig {
   level: Level;
   title: string;
-  tag: string;
-  hasEscapeRooms: boolean;
   accentCard: string;
   accentSelected: string;
   accentLabel: string;
   accentIconBg: string;
-  accentDot: string;
   ringColor: string;
 }
 
-const LOWER_PRIMARY_CARDS: LevelCardConfig[] = [
+const LEVEL_CARDS: LevelCardConfig[] = [
   {
     level: 'P1',
     title: 'Primary 1',
-    tag: 'First Words',
-    hasEscapeRooms: true,
     accentCard: 'border-rose-200/80 bg-white/95 hover:border-rose-300 hover:shadow-md',
     accentSelected:
       'border-rose-500 bg-gradient-to-br from-rose-50/90 via-white to-orange-50/60 ring-2 ring-rose-500/25 shadow-md',
     accentLabel: 'text-rose-700',
     accentIconBg: 'bg-rose-100 text-rose-700',
-    accentDot: 'bg-rose-500',
     ringColor: 'focus-visible:outline-rose-600',
   },
   {
     level: 'P2',
     title: 'Primary 2',
-    tag: 'Daily Life',
-    hasEscapeRooms: true,
     accentCard: 'border-teal-200/80 bg-white/95 hover:border-teal-300 hover:shadow-md',
     accentSelected:
       'border-teal-500 bg-gradient-to-br from-teal-50/90 via-white to-cyan-50/60 ring-2 ring-teal-500/25 shadow-md',
     accentLabel: 'text-teal-700',
     accentIconBg: 'bg-teal-100 text-teal-800',
-    accentDot: 'bg-teal-500',
     ringColor: 'focus-visible:outline-teal-600',
   },
   {
     level: 'P3',
     title: 'Primary 3',
-    tag: 'Explorer',
-    hasEscapeRooms: true,
     accentCard: 'border-sky-200/80 bg-white/95 hover:border-sky-300 hover:shadow-md',
     accentSelected:
       'border-sky-500 bg-gradient-to-br from-sky-50/90 via-white to-sky-100/60 ring-2 ring-sky-500/25 shadow-md',
     accentLabel: 'text-sky-700',
     accentIconBg: 'bg-sky-100 text-sky-700',
-    accentDot: 'bg-sky-500',
     ringColor: 'focus-visible:outline-sky-600',
   },
-];
-
-const UPPER_PRIMARY_CARDS: LevelCardConfig[] = [
   {
     level: 'P4',
     title: 'Primary 4',
-    tag: 'City & Nature',
-    hasEscapeRooms: true,
     accentCard: 'border-amber-200/80 bg-white/95 hover:border-amber-300 hover:shadow-md',
     accentSelected:
       'border-amber-500 bg-gradient-to-br from-amber-50/90 via-white to-orange-100/50 ring-2 ring-amber-500/25 shadow-md',
     accentLabel: 'text-amber-700',
     accentIconBg: 'bg-amber-100 text-amber-800',
-    accentDot: 'bg-amber-500',
     ringColor: 'focus-visible:outline-amber-600',
   },
   {
     level: 'P5',
     title: 'Primary 5',
-    tag: 'Tech & Ideas',
-    hasEscapeRooms: true,
     accentCard: 'border-emerald-200/80 bg-white/95 hover:border-emerald-300 hover:shadow-md',
     accentSelected:
       'border-emerald-500 bg-gradient-to-br from-emerald-50/90 via-white to-teal-100/50 ring-2 ring-emerald-500/25 shadow-md',
     accentLabel: 'text-emerald-700',
     accentIconBg: 'bg-emerald-100 text-emerald-700',
-    accentDot: 'bg-emerald-500',
     ringColor: 'focus-visible:outline-emerald-600',
   },
   {
     level: 'P6',
     title: 'Primary 6',
-    tag: 'TSA & S1 Ready',
-    hasEscapeRooms: true,
     accentCard: 'border-indigo-200/80 bg-white/95 hover:border-indigo-300 hover:shadow-md',
     accentSelected:
       'border-indigo-500 bg-gradient-to-br from-indigo-50/90 via-white to-violet-100/50 ring-2 ring-indigo-500/25 shadow-md',
     accentLabel: 'text-indigo-700',
     accentIconBg: 'bg-indigo-100 text-indigo-700',
-    accentDot: 'bg-indigo-500',
     ringColor: 'focus-visible:outline-indigo-600',
   },
 ];
@@ -292,16 +272,51 @@ function GoldenPadlockSvg() {
   );
 }
 
+function DictationNotebookSvg() {
+  return (
+    <svg viewBox="0 0 180 124" fill="none" aria-hidden="true" className="h-24 w-36 shrink-0">
+      <circle cx="90" cy="62" r="48" fill="#CCFBF1" opacity="0.85" />
+
+      {/* Accent dots */}
+      <circle cx="38" cy="40" r="4" fill="#14B8A6" opacity="0.75" />
+      <circle cx="144" cy="36" r="3.5" fill="#6366F1" opacity="0.75" />
+      <circle cx="142" cy="88" r="4" fill="#0D9488" opacity="0.65" />
+
+      {/* Dictation notebook */}
+      <rect x="48" y="24" width="76" height="82" rx="10" fill="#FFFFFF" stroke="#0F766E" strokeWidth="3.5" />
+      <rect x="48" y="24" width="16" height="82" rx="6" fill="#14B8A6" opacity="0.22" />
+      <path d="M64 24 V106" stroke="#0F766E" strokeWidth="2.5" />
+
+      {/* Ruled lines + checkmarks */}
+      <path d="M74 44 H112" stroke="#99F6E4" strokeWidth="3.5" strokeLinecap="round" />
+      <path d="M74 58 H112" stroke="#99F6E4" strokeWidth="3.5" strokeLinecap="round" />
+      <path d="M74 72 H104" stroke="#C7D2FE" strokeWidth="3.5" strokeLinecap="round" />
+      <path d="M74 86 H100" stroke="#C7D2FE" strokeWidth="3.5" strokeLinecap="round" />
+
+      {/* Pencil */}
+      <g transform="translate(110, 48) rotate(28)">
+        <rect x="0" y="0" width="13" height="44" rx="3" fill="#4F46E5" />
+        <rect x="0" y="0" width="13" height="9" rx="2.5" fill="#F472B6" />
+        <path d="M0 44 L6.5 55 L13 44 Z" fill="#FDE68A" />
+        <path d="M4.5 51.5 L6.5 55 L8.5 51.5 Z" fill="#1E293B" />
+      </g>
+    </svg>
+  );
+}
+
 export function LandingHome({
   selectedLevel,
   onSelectLevel,
   progressMap,
   onStartPractice,
   onStartEscapeRooms,
+  onStartDictation,
   onOpenGuide,
   onOpenPrivacyBackup,
   onRequestResetData,
 }: LandingHomeProps) {
+  const [selectedMode, setSelectedMode] = useState<ActivityMode>('dictation');
+
   const getEscapedRoomsForLevel = (level: Level): number => {
     const rooms = ESCAPE_ROOMS.filter((r) => r.level === level);
     return rooms.filter((room) => getRoomProgress(progressMap, room.id).escaped).length;
@@ -310,6 +325,34 @@ export function LandingHome({
   const selectedLevelHasRooms = ESCAPE_ROOMS.some((r) => r.level === selectedLevel);
   const selectedLevelEscaped = getEscapedRoomsForLevel(selectedLevel);
   const selectedLevelLabel = LEVEL_INFO[selectedLevel].fullName;
+
+  const activeLaunchConfig =
+    selectedMode === 'dictation'
+      ? {
+          modeLabel: 'Weekly Dictation Coach',
+          buttonLabel: `Start ${selectedLevel} Dictation`,
+          buttonClass: 'bg-teal-600 hover:bg-teal-700 focus-visible:outline-teal-600',
+          barClass: 'border-teal-200 bg-teal-50/60',
+          tagClass: 'text-teal-800',
+          onLaunch: onStartDictation,
+        }
+      : selectedMode === 'practice'
+        ? {
+            modeLabel: 'Oral Exam: Read Aloud Studio',
+            buttonLabel: `Start ${selectedLevel} Read Aloud`,
+            buttonClass: 'bg-sky-600 hover:bg-sky-700 focus-visible:outline-sky-600',
+            barClass: 'border-sky-200 bg-sky-50/60',
+            tagClass: 'text-sky-800',
+            onLaunch: onStartPractice,
+          }
+        : {
+            modeLabel: 'Oral Exam: TSA Escape Rooms',
+            buttonLabel: `Start ${selectedLevel} Escape Rooms`,
+            buttonClass: 'bg-amber-600 hover:bg-amber-700 focus-visible:outline-amber-600',
+            barClass: 'border-amber-200 bg-amber-50/60',
+            tagClass: 'text-amber-800',
+            onLaunch: onStartEscapeRooms,
+          };
 
   const renderLevelCard = (card: LevelCardConfig) => {
     const isSelected = selectedLevel === card.level;
@@ -321,197 +364,253 @@ export function LandingHome({
         type="button"
         aria-pressed={isSelected}
         onClick={() => onSelectLevel(card.level)}
-        className={`group w-full min-w-0 overflow-hidden text-left rounded-2xl border p-3.5 xl:p-4 transition-all duration-200 hover:-translate-y-0.5 active:scale-[0.99] cursor-pointer focus-visible:outline-2 focus-visible:outline-offset-2 flex flex-col justify-between ${card.ringColor} ${
+        className={`group w-full min-w-0 overflow-hidden text-left rounded-2xl border px-3 py-2.5 sm:px-3.5 sm:py-3 transition-all duration-200 hover:-translate-y-0.5 active:scale-[0.99] cursor-pointer focus-visible:outline-2 focus-visible:outline-offset-2 flex flex-col justify-between gap-1.5 ${card.ringColor} ${
           isSelected ? card.accentSelected : `${card.accentCard} shadow-sm`
         }`}
       >
-        <div className="min-w-0">
-          <div className="flex items-center justify-between gap-1.5 min-w-0">
-            <h3 className="font-display text-base xl:text-lg font-bold text-slate-900 leading-tight">
-              {card.title}
-            </h3>
-
-            <span
-              className={`inline-flex h-6 w-6 xl:h-7 xl:w-7 items-center justify-center rounded-lg text-[11px] font-bold shrink-0 transition-transform duration-200 group-hover:scale-105 ${card.accentIconBg}`}
-            >
-              {isSelected ? (
-                <CheckCircle2 className="h-3.5 w-3.5 xl:h-4 xl:w-4" aria-label="Selected" />
-              ) : (
-                card.level
-              )}
-            </span>
-          </div>
-
-          <p className={`mt-1 text-[11px] font-bold tracking-wide leading-snug ${card.accentLabel}`}>
-            {card.tag}
-          </p>
-        </div>
-
-        <div className="mt-3.5 w-full min-w-0 border-t border-slate-100 pt-2.5 flex flex-col items-start gap-1 text-xs">
-          <span className="inline-flex max-w-full items-center gap-1.5 font-semibold text-amber-700 tabular-nums">
-            <LockOpen className="h-3.5 w-3.5 text-amber-600 shrink-0" aria-hidden="true" />
-            <span className="truncate">{escapedCount} / 3 Escaped</span>
+        <div className="flex items-center justify-between gap-1.5 w-full min-w-0">
+          <span
+            className={`inline-flex h-6 min-w-7 px-1.5 items-center justify-center rounded-md text-xs font-bold shrink-0 transition-transform duration-200 group-hover:scale-105 ${card.accentIconBg}`}
+          >
+            {card.level}
           </span>
 
-          <span className={`font-semibold truncate max-w-full ${isSelected ? card.accentLabel : 'text-slate-500'}`}>
-            {isSelected ? 'Selected' : 'Select'}
-          </span>
+          {isSelected && (
+            <CheckCircle2
+              className={`h-4 w-4 shrink-0 ${card.accentLabel}`}
+              aria-hidden="true"
+            />
+          )}
         </div>
+
+        <span className="font-display text-sm font-bold text-slate-900 leading-tight truncate w-full">
+          {card.title}
+        </span>
+
+        {selectedMode === 'escape-rooms' && (
+          <span className="inline-flex max-w-full items-center gap-1 text-[11px] font-semibold text-amber-700 tabular-nums pt-0.5">
+            <LockOpen className="h-3 w-3 text-amber-600 shrink-0" aria-hidden="true" />
+            <span className="truncate">{escapedCount}/3 Escaped</span>
+          </span>
+        )}
       </button>
     );
   };
 
   return (
-    <div className="space-y-8 pb-4">
+    <div className="space-y-6 pb-4">
       {/* Clean Hero Header */}
-      <section className="relative overflow-hidden rounded-3xl border border-sky-200/80 bg-gradient-to-br from-white via-sky-50/80 to-amber-50/70 px-6 py-8 sm:px-10 sm:py-10 shadow-sm">
-        <div className="relative z-10 max-w-2xl space-y-3">
-          <h1 className="font-display text-3xl sm:text-5xl font-bold tracking-tight text-slate-900 text-balance">
+      <section className="relative overflow-hidden rounded-3xl border border-sky-200/80 bg-gradient-to-br from-white via-sky-50/80 to-amber-50/70 px-6 py-6 sm:px-8 sm:py-7 shadow-sm">
+        <div className="relative z-10 max-w-2xl space-y-2.5">
+          <h1 className="font-display text-3xl sm:text-4xl lg:text-5xl font-bold tracking-tight text-slate-900 text-balance">
             SpeakQuest HK
           </h1>
-          <p className="text-base sm:text-lg font-semibold text-sky-800 max-w-xl">
-            Hong Kong Primary (P1–P6) English Speaking &amp; Oral Exam Studio
+          <p className="text-sm sm:text-base lg:text-lg font-semibold text-sky-800 max-w-xl">
+            HK Primary (P1–P6) Weekly Dictation, Oral Exam &amp; Speaking Studio
           </p>
-          <div className="pt-1">
+          <div className="pt-0.5">
             <button
               type="button"
               onClick={onOpenGuide}
-              className="inline-flex items-center gap-1 text-xs sm:text-sm font-semibold text-sky-700 hover:text-sky-900 hover:underline underline-offset-4 cursor-pointer"
+              className="inline-flex items-center gap-1 text-xs sm:text-sm font-semibold text-sky-700 hover:text-sky-900 hover:underline underline-offset-4 whitespace-nowrap shrink-0 cursor-pointer"
             >
-              <span>How grading works &amp; speaking tips</span>
+              <span>Oral &amp; Dictation Tips</span>
               <span aria-hidden="true">→</span>
             </button>
           </div>
         </div>
 
         {/* Clean HK Victoria Harbour Silhouette Artwork */}
-        <div className="pointer-events-none mt-4 h-32 sm:mt-0 sm:absolute sm:right-0 sm:bottom-0 sm:h-48 sm:w-[54%] opacity-95">
+        <div className="pointer-events-none mt-3 h-28 sm:mt-0 sm:absolute sm:right-0 sm:bottom-0 sm:h-40 sm:w-[52%] opacity-95">
           <HarbourSkylineSvg />
         </div>
       </section>
 
-      {/* Step 1 — Select Your Level (Lower Primary KS1 & Upper Primary KS2) */}
-      <section aria-labelledby="step-1-heading" className="space-y-4">
+      {/* Step 1 — Choose Your Activity */}
+      <section aria-labelledby="step-1-heading" className="space-y-3">
         <div className="flex flex-wrap items-baseline justify-between gap-2 px-1">
           <h2 id="step-1-heading" className="font-display text-xl sm:text-2xl font-bold text-slate-900">
-            Step 1 — Select Your Level
+            Step 1 — Choose Your Activity
           </h2>
           <span className="text-xs sm:text-sm font-medium text-slate-500">
-            Choose Primary 1 to Primary 6
+            Pick weekly dictation or oral exam practice
           </span>
         </div>
 
-        <div className="grid grid-cols-1 gap-5 lg:grid-cols-2">
-          {/* Lower Primary (KS1: P1, P2, P3) */}
-          <div className="min-w-0 overflow-hidden rounded-3xl border border-sky-200/70 bg-gradient-to-b from-sky-50/55 to-white/90 p-4 sm:p-5 shadow-sm space-y-3.5">
-            <div className="flex items-center justify-between gap-2 px-1">
-              <h3 className="font-display text-base sm:text-lg font-bold text-slate-800">
-                Lower Primary
-              </h3>
-              <span className="text-xs font-semibold text-sky-700">KS1 · P1 – P3</span>
-            </div>
-            <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
-              {LOWER_PRIMARY_CARDS.map(renderLevelCard)}
-            </div>
-          </div>
-
-          {/* Upper Primary (KS2: P4, P5, P6) */}
-          <div className="min-w-0 overflow-hidden rounded-3xl border border-amber-200/70 bg-gradient-to-b from-amber-50/55 to-white/90 p-4 sm:p-5 shadow-sm space-y-3.5">
-            <div className="flex items-center justify-between gap-2 px-1">
-              <h3 className="font-display text-base sm:text-lg font-bold text-slate-800">
-                Upper Primary
-              </h3>
-              <span className="text-xs font-semibold text-amber-700">KS2 · P4 – P6</span>
-            </div>
-            <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
-              {UPPER_PRIMARY_CARDS.map(renderLevelCard)}
-            </div>
-          </div>
-        </div>
-      </section>
-
-      {/* Step 2 — Choose Your Mode */}
-      <section aria-labelledby="step-2-heading" className="space-y-4">
-        <div className="flex flex-wrap items-baseline justify-between gap-2 px-1">
-          <h2 id="step-2-heading" className="font-display text-xl sm:text-2xl font-bold text-slate-900">
-            Step 2 — Choose Your Mode
-          </h2>
-          <span className="text-xs sm:text-sm font-semibold text-sky-700">
-            Selected: {selectedLevelLabel}
-          </span>
-        </div>
-
-        <div className="grid grid-cols-1 gap-5 md:grid-cols-2">
-          {/* Choice 1: Practice for Assessment */}
+        <div className="grid grid-cols-1 gap-4 md:grid-cols-3">
+          {/* Activity 1: Weekly Dictation Coach */}
           <button
             type="button"
-            onClick={onStartPractice}
-            className="group text-left rounded-3xl border border-sky-200 bg-gradient-to-br from-white via-sky-50/50 to-sky-100/50 p-6 sm:p-7 shadow-sm transition-all duration-200 hover:-translate-y-1 hover:shadow-md hover:border-sky-300 active:scale-[0.99] cursor-pointer focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-sky-600 flex flex-col justify-between gap-5"
+            aria-pressed={selectedMode === 'dictation'}
+            onClick={() => setSelectedMode('dictation')}
+            className={`group text-left rounded-3xl border p-5 transition-all duration-200 hover:-translate-y-0.5 active:scale-[0.99] cursor-pointer focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-teal-600 flex flex-col justify-between gap-4 ${
+              selectedMode === 'dictation'
+                ? 'border-teal-500 bg-gradient-to-br from-teal-50/90 via-white to-indigo-50/70 ring-2 ring-teal-500/25 shadow-md'
+                : 'border-teal-200/80 bg-white/95 shadow-sm hover:border-teal-300 hover:shadow-md'
+            }`}
           >
-            <div className="flex flex-col-reverse sm:flex-row sm:items-center sm:justify-between gap-4">
-              <div className="space-y-2 max-w-sm">
-                <p className="text-xs font-bold text-sky-700">
-                  {selectedLevelLabel} · Read Aloud Studio
-                </p>
-                <h3 className="font-display text-2xl font-bold text-slate-900">
-                  🎯 Practice for Assessment
+            <div className="flex flex-col-reverse xl:flex-row xl:items-center xl:justify-between gap-3">
+              <div className="space-y-1.5">
+                <span className="inline-flex items-center gap-1 rounded-md border border-teal-200 bg-teal-50 px-2.5 py-0.5 text-[11px] font-bold text-teal-800">
+                  ✍️ Spelling &amp; Listening
+                </span>
+                <h3 className="font-display text-xl font-bold text-slate-900 leading-snug">
+                  Weekly Dictation Coach
                 </h3>
                 <p className="text-sm leading-relaxed text-slate-600">
-                  Build speaking confidence with Read Aloud, word-by-word highlights &amp; AI teacher coaching.
+                  For weekly dictation practice with a 3-pass reader, typing or paper photo check, and Corrections / Fix-It.
                 </p>
               </div>
-              <div className="self-start sm:self-center transition-transform duration-200 group-hover:scale-105">
-                <MicrophoneSoundwavesSvg />
+              <div className="self-start xl:self-center transition-transform duration-200 group-hover:scale-105">
+                <DictationNotebookSvg />
               </div>
             </div>
 
-            <div className="flex items-center justify-between gap-3 border-t border-sky-200/70 pt-4">
+            <div className="flex flex-wrap items-center justify-between gap-3 border-t border-teal-200/60 pt-3">
               <span className="text-xs font-medium text-slate-500">
-                2 HK passages · Word highlights · Multi-accent voices
+                Handout snap · 3 passes · Fix-It
               </span>
-              <span className="inline-flex items-center gap-1.5 rounded-xl bg-sky-600 px-4 py-2 text-sm font-semibold text-white transition-colors group-hover:bg-sky-700 whitespace-nowrap shrink-0">
-                <span>Start Practice</span>
-                <ArrowRight className="h-4 w-4 transition-transform group-hover:translate-x-0.5" aria-hidden="true" />
+              <span
+                className={`inline-flex items-center gap-1.5 text-xs font-bold whitespace-nowrap shrink-0 ${
+                  selectedMode === 'dictation' ? 'text-teal-700' : 'text-slate-500'
+                }`}
+              >
+                {selectedMode === 'dictation' && (
+                  <CheckCircle2 className="h-4 w-4 text-teal-600" aria-hidden="true" />
+                )}
+                <span>{selectedMode === 'dictation' ? 'Selected' : 'Choose'}</span>
               </span>
             </div>
           </button>
 
-          {/* Choice 2: Play Escape Rooms */}
+          {/* Activity 2: Oral Exam: TSA Escape Rooms */}
           <button
             type="button"
-            onClick={onStartEscapeRooms}
-            className="group text-left rounded-3xl border border-amber-200 bg-gradient-to-br from-white via-amber-50/50 to-orange-100/45 p-6 sm:p-7 shadow-sm transition-all duration-200 hover:-translate-y-1 hover:shadow-md hover:border-amber-300 active:scale-[0.99] cursor-pointer focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-amber-600 flex flex-col justify-between gap-5"
+            aria-pressed={selectedMode === 'escape-rooms'}
+            onClick={() => setSelectedMode('escape-rooms')}
+            className={`group text-left rounded-3xl border p-5 transition-all duration-200 hover:-translate-y-0.5 active:scale-[0.99] cursor-pointer focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-amber-600 flex flex-col justify-between gap-4 ${
+              selectedMode === 'escape-rooms'
+                ? 'border-amber-500 bg-gradient-to-br from-amber-50/90 via-white to-orange-100/55 ring-2 ring-amber-500/25 shadow-md'
+                : 'border-amber-200/80 bg-white/95 shadow-sm hover:border-amber-300 hover:shadow-md'
+            }`}
           >
-            <div className="flex flex-col-reverse sm:flex-row sm:items-center sm:justify-between gap-4">
-              <div className="space-y-2 max-w-sm">
-                <p className="text-xs font-bold text-amber-700">
-                  {selectedLevelHasRooms
-                    ? `${selectedLevelLabel} · ${selectedLevelEscaped}/3 Escaped`
-                    : `${selectedLevelLabel} · 3 Escape Rooms`}
-                </p>
-                <h3 className="font-display text-2xl font-bold text-slate-900">
-                  🗝️ Play Escape Rooms
+            <div className="flex flex-col-reverse xl:flex-row xl:items-center xl:justify-between gap-3">
+              <div className="space-y-1.5">
+                <span className="inline-flex items-center gap-1 rounded-md border border-amber-200 bg-amber-50 px-2.5 py-0.5 text-[11px] font-bold text-amber-800">
+                  🎤 Speaking Exam
+                </span>
+                <h3 className="font-display text-xl font-bold text-slate-900 leading-snug">
+                  Oral Exam: TSA Escape Rooms
                 </h3>
                 <p className="text-sm leading-relaxed text-slate-600">
-                  Solve themed Hong Kong mysteries! Beat all 4 speaking locks to escape!
+                  3 themed speaking adventures per level (Lock 1–4) for TSA picture talk, short presentations &amp; examiner Q&amp;A.
                 </p>
               </div>
-              <div className="self-start sm:self-center transition-transform duration-200 group-hover:scale-105">
+              <div className="self-start xl:self-center transition-transform duration-200 group-hover:scale-105">
                 <GoldenPadlockSvg />
               </div>
             </div>
 
-            <div className="flex items-center justify-between gap-3 border-t border-amber-200/70 pt-4">
-              <span className="text-xs font-medium text-slate-500">
+            <div className="flex flex-wrap items-center justify-between gap-3 border-t border-amber-200/60 pt-3">
+              <span className="text-xs font-medium text-slate-500 tabular-nums">
                 {selectedLevelHasRooms
-                  ? '3 mysteries · 4 speaking locks each'
-                  : '18 P1–P6 rooms ready · 4 speaking locks each'}
+                  ? `${selectedLevelLabel} · ${selectedLevelEscaped}/3 Escaped`
+                  : '3 themed adventures per level'}
               </span>
-              <span className="inline-flex items-center gap-1.5 rounded-xl bg-amber-600 px-4 py-2 text-sm font-semibold text-white transition-colors group-hover:bg-amber-700 whitespace-nowrap shrink-0">
-                <span>Play Escape Rooms</span>
-                <ArrowRight className="h-4 w-4 transition-transform group-hover:translate-x-0.5" aria-hidden="true" />
+              <span
+                className={`inline-flex items-center gap-1.5 text-xs font-bold whitespace-nowrap shrink-0 ${
+                  selectedMode === 'escape-rooms' ? 'text-amber-700' : 'text-slate-500'
+                }`}
+              >
+                {selectedMode === 'escape-rooms' && (
+                  <CheckCircle2 className="h-4 w-4 text-amber-600" aria-hidden="true" />
+                )}
+                <span>{selectedMode === 'escape-rooms' ? 'Selected' : 'Choose'}</span>
               </span>
             </div>
+          </button>
+
+          {/* Activity 3: Oral Exam: Read Aloud Studio */}
+          <button
+            type="button"
+            aria-pressed={selectedMode === 'practice'}
+            onClick={() => setSelectedMode('practice')}
+            className={`group text-left rounded-3xl border p-5 transition-all duration-200 hover:-translate-y-0.5 active:scale-[0.99] cursor-pointer focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-sky-600 flex flex-col justify-between gap-4 ${
+              selectedMode === 'practice'
+                ? 'border-sky-500 bg-gradient-to-br from-sky-50/90 via-white to-sky-100/60 ring-2 ring-sky-500/25 shadow-md'
+                : 'border-sky-200/80 bg-white/95 shadow-sm hover:border-sky-300 hover:shadow-md'
+            }`}
+          >
+            <div className="flex flex-col-reverse xl:flex-row xl:items-center xl:justify-between gap-3">
+              <div className="space-y-1.5">
+                <span className="inline-flex items-center gap-1 rounded-md border border-sky-200 bg-sky-50 px-2.5 py-0.5 text-[11px] font-bold text-sky-800">
+                  🎤 Speaking Exam
+                </span>
+                <h3 className="font-display text-xl font-bold text-slate-900 leading-snug">
+                  Oral Exam: Read Aloud Studio
+                </h3>
+                <p className="text-sm leading-relaxed text-slate-600">
+                  For oral reading aloud pronunciation, <code className="font-mono text-xs text-sky-800">-ed/-s</code> endings &amp; punctuation pauses.
+                </p>
+              </div>
+              <div className="self-start xl:self-center transition-transform duration-200 group-hover:scale-105">
+                <MicrophoneSoundwavesSvg />
+              </div>
+            </div>
+
+            <div className="flex flex-wrap items-center justify-between gap-3 border-t border-sky-200/60 pt-3">
+              <span className="text-xs font-medium text-slate-500">
+                2 HK passages · Word highlights
+              </span>
+              <span
+                className={`inline-flex items-center gap-1.5 text-xs font-bold whitespace-nowrap shrink-0 ${
+                  selectedMode === 'practice' ? 'text-sky-700' : 'text-slate-500'
+                }`}
+              >
+                {selectedMode === 'practice' && (
+                  <CheckCircle2 className="h-4 w-4 text-sky-600" aria-hidden="true" />
+                )}
+                <span>{selectedMode === 'practice' ? 'Selected' : 'Choose'}</span>
+              </span>
+            </div>
+          </button>
+        </div>
+      </section>
+
+      {/* Step 2 — Pick Your Primary Level (P1–P6) */}
+      <section aria-labelledby="step-2-heading" className="space-y-3">
+        <div className="flex flex-wrap items-baseline justify-between gap-2 px-1">
+          <h2 id="step-2-heading" className="font-display text-xl sm:text-2xl font-bold text-slate-900">
+            Step 2 — Pick Your Primary Level (P1–P6)
+          </h2>
+          <span className="text-xs sm:text-sm font-semibold text-sky-700">
+            Selected: {selectedLevel} • {selectedLevelLabel}
+          </span>
+        </div>
+
+        <div className="grid grid-cols-3 gap-2.5 sm:gap-3 lg:grid-cols-6">
+          {LEVEL_CARDS.map(renderLevelCard)}
+        </div>
+
+        {/* Clear Primary Launch Bar */}
+        <div
+          className={`rounded-2xl border px-5 py-3.5 flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between shadow-sm ${activeLaunchConfig.barClass}`}
+        >
+          <div className="space-y-0.5">
+            <p className={`text-xs font-bold uppercase tracking-wide ${activeLaunchConfig.tagClass}`}>
+              Ready to Begin · {selectedLevel} • {selectedLevelLabel}
+            </p>
+            <p className="font-display text-base sm:text-lg font-bold text-slate-900">
+              {activeLaunchConfig.modeLabel}
+            </p>
+          </div>
+          <button
+            type="button"
+            onClick={activeLaunchConfig.onLaunch}
+            className={`inline-flex items-center justify-center gap-2 rounded-xl px-6 py-3 text-sm sm:text-base font-bold text-white shadow-sm transition-colors whitespace-nowrap shrink-0 cursor-pointer focus-visible:outline-2 focus-visible:outline-offset-2 ${activeLaunchConfig.buttonClass}`}
+          >
+            <span>{activeLaunchConfig.buttonLabel}</span>
+            <ArrowRight className="h-4 w-4" aria-hidden="true" />
           </button>
         </div>
       </section>

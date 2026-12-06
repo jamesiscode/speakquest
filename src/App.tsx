@@ -1,15 +1,18 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
-import { CheckCircle2, Home, Lock, RotateCcw, X } from 'lucide-react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { Award, CheckCircle2, Flame, Home, Lock, RotateCcw, Star, X } from 'lucide-react';
 import { ClassCodeGate } from './components/ClassCodeGate';
+import { DictationCoach, type DictationDraftLaunch } from './components/DictationCoach';
 import { EscapeRoomHub } from './components/EscapeRoomHub';
 import { EscapeRoomMission } from './components/EscapeRoomMission';
 import { LandingHome } from './components/LandingHome';
+import { MyProgressModal } from './components/MyProgressModal';
 import { PracticeGuideModal } from './components/PracticeGuideModal';
 import { ReadAloudStudio } from './components/ReadAloudStudio';
 import { DataPrivacyModal } from './components/DataPrivacyModal';
 import { ResetDataModal } from './components/ResetDataModal';
 import { ESCAPE_ROOMS } from './data/escapeRooms';
 import { LEVEL_INFO, PASSAGES, countWords } from './data/passages';
+import type { DictationMode } from './types/dictation';
 import type {
   AppView,
   EscapeRoom,
@@ -35,6 +38,29 @@ import {
   saveEscapeRoomProgress,
   saveSelectedVoiceId,
 } from './utils/escapeProgress';
+import {
+  appendAttemptHistory,
+  deleteSavedDictation,
+  getDefaultGamificationState,
+  getEffectiveStreak,
+  loadAttemptHistory,
+  loadGamificationState,
+  loadSavedDictations,
+  recordDictationCompletion,
+  recordDictationFixItBonus,
+  recordDictationResultOnSaved,
+  recordEscapeLockUnlock,
+  recordReadAloudCompletion,
+  saveAttemptHistory,
+  saveGamificationState,
+  saveSavedDictations,
+  upsertSavedDictation,
+  type AppendAttemptInput,
+  type PracticeAttempt,
+  type SavedDictation,
+  type StudentGamificationState,
+  type UpsertSavedDictationInput,
+} from './utils/studentProgress';
 import { DEFAULT_VOICE_OPTIONS, stopSpeaking } from './utils/speech';
 
 function loadInitialLevel(): Level {
@@ -87,13 +113,35 @@ export default function App() {
   const [serverStatus, setServerStatus] = useState<'warming' | 'ready' | 'error'>('warming');
   const [serverStatusNote, setServerStatusNote] = useState<string | null>(null);
   const [guideOpen, setGuideOpen] = useState<boolean>(false);
+  const [myProgressOpen, setMyProgressOpen] = useState<boolean>(false);
   const [privacyModalOpen, setPrivacyModalOpen] = useState<boolean>(false);
   const [resetModalOpen, setResetModalOpen] = useState<boolean>(false);
   const [resetNotice, setResetNotice] = useState<string | null>(null);
+  const [savedDictations, setSavedDictations] = useState<SavedDictation[]>(() =>
+    loadSavedDictations(),
+  );
+  const [attemptHistory, setAttemptHistory] = useState<PracticeAttempt[]>(() =>
+    loadAttemptHistory(),
+  );
+  const [gamification, setGamification] = useState<StudentGamificationState>(() =>
+    loadGamificationState(),
+  );
+  const [dictationDraft, setDictationDraft] = useState<DictationDraftLaunch | null>(null);
   const [voices, setVoices] = useState<VoiceOption[]>(DEFAULT_VOICE_OPTIONS);
   const [selectedVoiceId, setSelectedVoiceId] = useState<string>(() =>
     loadSavedVoiceId(DEFAULT_VOICE_OPTIONS[0].id),
   );
+
+  const gamificationRef = useRef<StudentGamificationState>(gamification);
+  const escapeProgressRef = useRef<EscapeRoomProgressMap>(escapeProgress);
+
+  useEffect(() => {
+    gamificationRef.current = gamification;
+  }, [gamification]);
+
+  useEffect(() => {
+    escapeProgressRef.current = escapeProgress;
+  }, [escapeProgress]);
 
   const levelPassages = useMemo(
     () => PASSAGES.filter((p) => p.level === selectedLevel),
@@ -303,6 +351,7 @@ export default function App() {
           ...prev,
           [roomId]: nextRoom,
         };
+        escapeProgressRef.current = nextMap;
         saveEscapeRoomProgress(nextMap);
         return nextMap;
       });
@@ -310,9 +359,17 @@ export default function App() {
     [],
   );
 
+  const awardEscapeLockStars = useCallback(() => {
+    const outcome = recordEscapeLockUnlock(gamificationRef.current);
+    gamificationRef.current = outcome.state;
+    setGamification(outcome.state);
+  }, []);
+
   const handleLock1Evaluate = useCallback(
     (roomId: string, result: EvaluationResult) => {
       const passed = result.overallScore >= 6 && result.completionPercent >= 80;
+      const prevRoom = escapeProgressRef.current[roomId] ?? getDefaultRoomProgress();
+      const firstPass = passed && !prevRoom.lock1Passed;
       updateRoomProgress(roomId, (curr) => ({
         ...curr,
         lock1BestScore:
@@ -322,8 +379,11 @@ export default function App() {
         lock1Passed: curr.lock1Passed || passed,
         lock2Unlocked: curr.lock2Unlocked || passed,
       }));
+      if (firstPass) {
+        awardEscapeLockStars();
+      }
     },
-    [updateRoomProgress],
+    [awardEscapeLockStars, updateRoomProgress],
   );
 
   const handleTeacherOverrideLock2 = useCallback(
@@ -339,6 +399,8 @@ export default function App() {
 
   const handleLock2Complete = useCallback(
     (roomId: string, summary?: { avgScore: number; turns: QaTurnRecord[] }) => {
+      const prevRoom = escapeProgressRef.current[roomId] ?? getDefaultRoomProgress();
+      const firstPass = !prevRoom.lock2Passed;
       updateRoomProgress(roomId, (curr) => ({
         ...curr,
         lock2Unlocked: true,
@@ -352,13 +414,18 @@ export default function App() {
         lock2Turns: summary?.turns ?? curr.lock2Turns,
         lock3Unlocked: true,
       }));
+      if (firstPass) {
+        awardEscapeLockStars();
+      }
     },
-    [updateRoomProgress],
+    [awardEscapeLockStars, updateRoomProgress],
   );
 
   const handleLock3Evaluate = useCallback(
     (roomId: string, result: PresentationEvaluationResult) => {
       const passed = result.overallScore >= 6;
+      const prevRoom = escapeProgressRef.current[roomId] ?? getDefaultRoomProgress();
+      const firstPass = passed && !prevRoom.lock3Passed;
       updateRoomProgress(roomId, (curr) => ({
         ...curr,
         lock3Unlocked: true,
@@ -370,8 +437,11 @@ export default function App() {
         lock3LastResult: result,
         lock4Unlocked: curr.lock4Unlocked || passed,
       }));
+      if (firstPass) {
+        awardEscapeLockStars();
+      }
     },
-    [updateRoomProgress],
+    [awardEscapeLockStars, updateRoomProgress],
   );
 
   const handleTeacherOverrideLock4 = useCallback(
@@ -386,8 +456,82 @@ export default function App() {
     [updateRoomProgress],
   );
 
+  const handleSaveCustomDictation = useCallback(
+    (input: UpsertSavedDictationInput): SavedDictation | undefined => {
+      const next = upsertSavedDictation(input);
+      setSavedDictations(next);
+      if (input.id) {
+        const byId = next.find((item) => item.id === input.id);
+        if (byId) return byId;
+      }
+      const normalizedTitle = (input.title.trim() || `${input.level} Weekly Dictation`)
+        .replace(/\s+/g, ' ')
+        .toLowerCase();
+      return next.find(
+        (item) =>
+          item.level === input.level &&
+          item.mode === input.mode &&
+          item.title.trim().replace(/\s+/g, ' ').toLowerCase() === normalizedTitle,
+      );
+    },
+    [],
+  );
+
+  const handleDeleteSavedDictation = useCallback((id: string) => {
+    const next = deleteSavedDictation(id);
+    setSavedDictations(next);
+  }, []);
+
+  const handleRecordAttempt = useCallback(
+    (
+      attempt: AppendAttemptInput,
+      savedMatch?: {
+        id?: string;
+        level: Level;
+        mode: DictationMode;
+        title: string;
+      },
+    ): { starsEarned: number; isPersonalBest: boolean } | void => {
+      const nextHistory = appendAttemptHistory(attempt);
+      setAttemptHistory(nextHistory);
+      if (savedMatch && attempt.accuracyPercent !== undefined) {
+        const nextSaved = recordDictationResultOnSaved(
+          savedMatch,
+          attempt.accuracyPercent,
+        );
+        setSavedDictations(nextSaved);
+      }
+      if (attempt.activity === 'dictation') {
+        const outcome = recordDictationCompletion({
+          current: gamificationRef.current,
+          level: attempt.level,
+          title: attempt.title,
+          accuracyPercent:
+            attempt.accuracyPercent ?? Math.round(attempt.scoreOutOf10 * 10),
+          scoreOutOf10: attempt.scoreOutOf10,
+        });
+        gamificationRef.current = outcome.state;
+        setGamification(outcome.state);
+        return {
+          starsEarned: outcome.starsEarned,
+          isPersonalBest: outcome.isPersonalBest,
+        };
+      }
+    },
+    [],
+  );
+
+  const handleClaimFixItBonus = useCallback((): number => {
+    const outcome = recordDictationFixItBonus(gamificationRef.current);
+    gamificationRef.current = outcome.state;
+    setGamification(outcome.state);
+    return outcome.bonusStars;
+  }, []);
+
   const handleLock4Complete = useCallback(
     (roomId: string, avgScore: number, turns: QaTurnRecord[]) => {
+      const prevRoom = escapeProgressRef.current[roomId] ?? getDefaultRoomProgress();
+      const firstPass = !prevRoom.lock4Passed;
       updateRoomProgress(roomId, (curr) => ({
         ...curr,
         lock4Unlocked: true,
@@ -398,8 +542,21 @@ export default function App() {
         escaped: true,
         escapedAt: curr.escapedAt ?? new Date().toISOString(),
       }));
+      if (firstPass) {
+        awardEscapeLockStars();
+      }
+      const room = ESCAPE_ROOMS.find((r) => r.id === roomId);
+      if (room) {
+        handleRecordAttempt({
+          activity: 'escape-room',
+          level: room.level,
+          title: room.title,
+          scoreOutOf10: avgScore,
+          note: 'Room Escaped',
+        });
+      }
     },
-    [updateRoomProgress],
+    [awardEscapeLockStars, handleRecordAttempt, updateRoomProgress],
   );
 
   const handleSwitchView = (view: AppView) => {
@@ -452,6 +609,9 @@ export default function App() {
       selectedLevel: Level;
       selectedVoiceId: string | null;
       escapeProgress: EscapeRoomProgressMap;
+      savedDictations?: SavedDictation[];
+      attemptHistory?: PracticeAttempt[];
+      gamification?: StudentGamificationState;
     }) => {
       stopSpeaking();
       setSelectedLevel(data.selectedLevel);
@@ -468,8 +628,20 @@ export default function App() {
         setSelectedVoiceId(data.selectedVoiceId);
         saveSelectedVoiceId(data.selectedVoiceId);
       }
+      escapeProgressRef.current = data.escapeProgress;
       setEscapeProgress(data.escapeProgress);
       saveEscapeRoomProgress(data.escapeProgress);
+      if (data.savedDictations !== undefined) {
+        setSavedDictations(saveSavedDictations(data.savedDictations));
+      }
+      if (data.attemptHistory !== undefined) {
+        setAttemptHistory(saveAttemptHistory(data.attemptHistory));
+      }
+      if (data.gamification !== undefined) {
+        const savedGam = saveGamificationState(data.gamification);
+        gamificationRef.current = savedGam;
+        setGamification(savedGam);
+      }
       setActiveEscapeRoomId(null);
       setPracticeResetSignal((n) => n + 1);
     },
@@ -479,7 +651,14 @@ export default function App() {
   const handleClearAllBrowserData = useCallback(() => {
     stopSpeaking();
     clearAllBrowserData();
+    escapeProgressRef.current = {};
     setEscapeProgress({});
+    setSavedDictations([]);
+    setAttemptHistory([]);
+    const resetGam = getDefaultGamificationState();
+    gamificationRef.current = resetGam;
+    setGamification(resetGam);
+    setDictationDraft(null);
     setSelectedLevel('P3');
     setSelectedPassageId(PASSAGES.find((p) => p.level === 'P3')?.id ?? 'p3-1');
     setSelectedVoiceId(DEFAULT_VOICE_OPTIONS[0].id);
@@ -487,6 +666,55 @@ export default function App() {
     setPracticeResetSignal((n) => n + 1);
     setResetNotice('All stored progress and settings have been erased from this browser.');
   }, []);
+
+  const handleLaunchSavedFromProgress = useCallback(
+    (item: SavedDictation, openInEditor: boolean) => {
+      stopSpeaking();
+      setSelectedLevel(item.level);
+      try {
+        window.localStorage.setItem(LEVEL_STORAGE_KEY, item.level);
+      } catch {
+        // ignore
+      }
+      const first = PASSAGES.find((p) => p.level === item.level);
+      if (first) {
+        setSelectedPassageId(first.id);
+      }
+      setActiveEscapeRoomId(null);
+      setDictationDraft({
+        savedId: item.id,
+        title: item.title,
+        level: item.level,
+        mode: item.mode,
+        text: item.text,
+        openInEditor,
+        nonce: Date.now(),
+      });
+      setMyProgressOpen(false);
+      setAppView('dictation');
+    },
+    [],
+  );
+
+  const handleReadAloudEvaluationComplete = useCallback(
+    (result: EvaluationResult) => {
+      if (!activePassage) return;
+      handleRecordAttempt({
+        activity: 'read-aloud',
+        level: activePassage.level,
+        title: activePassage.title,
+        scoreOutOf10: result.overallScore,
+        stars: result.overallStars,
+      });
+      const outcome = recordReadAloudCompletion(gamificationRef.current);
+      gamificationRef.current = outcome.state;
+      setGamification(outcome.state);
+    },
+    [activePassage, handleRecordAttempt],
+  );
+
+  const progressBadgeCount = savedDictations.length + attemptHistory.length;
+  const effectiveStreak = useMemo(() => getEffectiveStreak(gamification), [gamification]);
 
   const handleSwitchClassCode = useCallback(() => {
     stopSpeaking();
@@ -524,21 +752,8 @@ export default function App() {
 
   return (
     <div className="min-h-screen flex flex-col text-slate-900">
-      {/* Slim Top Bar */}
-      {appView === 'home' ? (
-        <header className="mx-auto flex w-full max-w-6xl items-center justify-end px-4 sm:px-6 pt-4">
-          <button
-            type="button"
-            onClick={handleSwitchClassCode}
-            title="Lock / Switch Class Code"
-            aria-label="Lock / Switch Class Code"
-            className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white/90 px-3 py-1.5 text-xs font-semibold text-slate-600 transition-colors hover:bg-slate-50 hover:text-slate-900 whitespace-nowrap shrink-0 cursor-pointer focus-visible:outline-2 focus-visible:outline-sky-600"
-          >
-            <Lock className="h-3.5 w-3.5 text-slate-500" aria-hidden="true" />
-            <span>Switch Class Code</span>
-          </button>
-        </header>
-      ) : (
+      {/* Slim Top Bar (shown inside active study modes) */}
+      {appView !== 'home' && (
         <header className="sticky top-0 z-30 border-b border-slate-200/90 bg-white/95 backdrop-blur-sm">
           <div className="mx-auto flex max-w-6xl flex-wrap items-center justify-between gap-3 px-4 sm:px-6 py-2.5">
             {/* Left: Home button + brand */}
@@ -581,13 +796,35 @@ export default function App() {
               })}
             </div>
 
-            {/* Right: Toggle between Practice & Escape Rooms + Lock / Switch Class Code */}
+            {/* Right: Toggle between Practice & Escape Rooms + My Progress + Lock / Switch Class Code */}
             <div className="flex items-center gap-2 shrink-0">
               <div
                 className="inline-flex items-center gap-1 rounded-xl bg-slate-100 p-1 shrink-0"
                 role="group"
                 aria-label="Switch Activity Mode"
               >
+                <button
+                  type="button"
+                  onClick={() => handleSwitchView('dictation')}
+                  className={`rounded-lg px-3 py-1 text-xs font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer focus-visible:outline-2 focus-visible:outline-teal-600 ${
+                    appView === 'dictation'
+                      ? 'bg-teal-600 text-white shadow-xs'
+                      : 'text-slate-600 hover:text-slate-900'
+                  }`}
+                >
+                  Dictation
+                </button>
+                <button
+                  type="button"
+                  onClick={() => handleSwitchView('escape-rooms')}
+                  className={`rounded-lg px-3 py-1 text-xs font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer focus-visible:outline-2 focus-visible:outline-amber-600 ${
+                    appView === 'escape-rooms'
+                      ? 'bg-amber-600 text-white shadow-xs'
+                      : 'text-slate-600 hover:text-slate-900'
+                  }`}
+                >
+                  Escape Rooms
+                </button>
                 <button
                   type="button"
                   onClick={() => handleSwitchView('practice')}
@@ -597,20 +834,34 @@ export default function App() {
                       : 'text-slate-600 hover:text-slate-900'
                   }`}
                 >
-                  Practice
-                </button>
-                <button
-                  type="button"
-                  onClick={() => handleSwitchView('escape-rooms')}
-                  className={`rounded-lg px-3 py-1 text-xs font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer focus-visible:outline-2 focus-visible:outline-sky-600 ${
-                    appView === 'escape-rooms'
-                      ? 'bg-amber-600 text-white shadow-xs'
-                      : 'text-slate-600 hover:text-slate-900'
-                  }`}
-                >
-                  Escape Rooms
+                  Read Aloud
                 </button>
               </div>
+
+              <button
+                type="button"
+                onClick={() => setMyProgressOpen(true)}
+                title="Stars and Practice Streak"
+                className="inline-flex items-center gap-1.5 rounded-full border border-amber-200 bg-amber-50/90 px-2.5 py-1 text-xs font-bold text-amber-900 transition-colors hover:bg-amber-100 whitespace-nowrap shrink-0 cursor-pointer tabular-nums focus-visible:outline-2 focus-visible:outline-amber-600"
+              >
+                <Star className="h-3.5 w-3.5 text-amber-500 fill-amber-400 shrink-0" aria-hidden="true" />
+                <span>{gamification.stars}</span>
+                <span className="text-amber-300" aria-hidden="true">·</span>
+                <Flame className="h-3.5 w-3.5 text-orange-500 shrink-0" aria-hidden="true" />
+                <span className="text-orange-800">{effectiveStreak}d</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => setMyProgressOpen(true)}
+                className="inline-flex items-center gap-1.5 rounded-lg border border-sky-200 bg-sky-50/80 px-2.5 py-1.5 text-xs font-bold text-sky-900 transition-colors hover:bg-sky-100 whitespace-nowrap shrink-0 cursor-pointer focus-visible:outline-2 focus-visible:outline-sky-600"
+              >
+                <Award className="h-3.5 w-3.5 text-sky-600 shrink-0" aria-hidden="true" />
+                <span>My Progress</span>
+                <span className="inline-flex min-w-4 items-center justify-center rounded bg-white px-1 py-0.5 text-[10px] font-bold text-sky-800 tabular-nums">
+                  {progressBadgeCount}
+                </span>
+              </button>
 
               <button
                 type="button"
@@ -657,9 +908,26 @@ export default function App() {
               setActiveEscapeRoomId(null);
               handleSwitchView('escape-rooms');
             }}
+            onStartDictation={() => handleSwitchView('dictation')}
             onOpenGuide={() => setGuideOpen(true)}
             onOpenPrivacyBackup={() => setPrivacyModalOpen(true)}
             onRequestResetData={() => setResetModalOpen(true)}
+          />
+        ) : appView === 'dictation' ? (
+          <DictationCoach
+            selectedLevel={selectedLevel}
+            serverStatus={serverStatus}
+            voices={voices}
+            selectedVoiceId={selectedVoiceId}
+            onVoiceChange={handleVoiceChange}
+            onBackToHome={() => handleSwitchView('home')}
+            savedDictations={savedDictations}
+            initialDraft={dictationDraft}
+            onSaveCustomDictation={handleSaveCustomDictation}
+            onDeleteSavedDictation={handleDeleteSavedDictation}
+            streakDays={effectiveStreak}
+            onClaimFixItBonus={handleClaimFixItBonus}
+            onRecordAttempt={handleRecordAttempt}
           />
         ) : appView === 'practice' ? (
           <>
@@ -734,7 +1002,9 @@ export default function App() {
               selectedVoiceId={selectedVoiceId}
               onVoiceChange={handleVoiceChange}
               onPhaseChange={setPracticePhase}
+              onEvaluationComplete={handleReadAloudEvaluationComplete}
               resetSignal={practiceResetSignal}
+              streakDays={effectiveStreak}
             />
           </>
         ) : activeEscapeRoom ? (
@@ -774,14 +1044,14 @@ export default function App() {
       <footer className="border-t border-slate-200/80 bg-white/90 mt-8">
         <div className="mx-auto flex max-w-6xl flex-col sm:flex-row items-center justify-between gap-2 px-4 sm:px-6 py-3 text-xs text-slate-500">
           <div className="flex flex-wrap items-center justify-center sm:justify-start gap-3">
-            <span>SpeakQuest HK · HK Primary (P1–P6) Oral Studio</span>
+            <span>SpeakQuest HK · HK Primary (P1–P6) Weekly Dictation, Oral Exam &amp; Speaking Studio</span>
             <span className="text-slate-300" aria-hidden="true">·</span>
             <button
               type="button"
               onClick={() => setGuideOpen(true)}
               className="font-medium text-sky-700 hover:underline cursor-pointer"
             >
-              Exam Tips
+              Oral &amp; Dictation Tips
             </button>
             <span className="text-slate-300" aria-hidden="true">·</span>
             <button
@@ -790,6 +1060,14 @@ export default function App() {
               className="font-medium text-emerald-700 hover:underline cursor-pointer"
             >
               Privacy &amp; Progress Backup
+            </button>
+            <span className="text-slate-300" aria-hidden="true">·</span>
+            <button
+              type="button"
+              onClick={handleSwitchClassCode}
+              className="font-normal text-slate-500 hover:text-slate-800 hover:underline cursor-pointer"
+            >
+              Change Access Code
             </button>
           </div>
 
@@ -814,12 +1092,34 @@ export default function App() {
       </footer>
 
       <PracticeGuideModal open={guideOpen} onClose={() => setGuideOpen(false)} />
+      <MyProgressModal
+        open={myProgressOpen}
+        onClose={() => setMyProgressOpen(false)}
+        escapeProgress={escapeProgress}
+        savedDictations={savedDictations}
+        attemptHistory={attemptHistory}
+        gamification={gamification}
+        onPracticeSavedDictation={(item) => handleLaunchSavedFromProgress(item, false)}
+        onEditSavedDictation={(item) => handleLaunchSavedFromProgress(item, true)}
+        onDeleteSavedDictation={handleDeleteSavedDictation}
+        onOpenBackup={() => {
+          setMyProgressOpen(false);
+          setPrivacyModalOpen(true);
+        }}
+        onRequestWipeData={() => {
+          setMyProgressOpen(false);
+          setResetModalOpen(true);
+        }}
+      />
       <DataPrivacyModal
         open={privacyModalOpen}
         onClose={() => setPrivacyModalOpen(false)}
         selectedLevel={selectedLevel}
         selectedVoiceId={selectedVoiceId}
         escapeProgress={escapeProgress}
+        savedDictations={savedDictations}
+        attemptHistory={attemptHistory}
+        gamification={gamification}
         onImportBackup={handleImportBackup}
         onClearAllData={handleClearAllBrowserData}
       />
