@@ -12,11 +12,12 @@ export type PracticePhase =
 export interface Passage {
   id: string;
   level: Level;
-  number: 1 | 2;
+  number: number;
   title: string;
   topic: string;
   text: string;
   focusSkill: string;
+  isCustom?: boolean;
 }
 
 export interface WordToPractice {

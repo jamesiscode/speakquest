@@ -840,6 +840,7 @@ async function createServer() {
       '/api/evaluate-presentation',
       '/api/dictation/extract',
       '/api/dictation/grade',
+      '/api/read-aloud/proofread',
       '/api/test-ai',
     ],
     requireClassAccessCode,
@@ -2620,28 +2621,51 @@ async function createServer() {
         return res.status(400).json(parsedImage);
       }
 
-      const extractPrompt = [
-        'Extract ONLY the English dictation words, phrases, or passage from this Hong Kong primary school worksheet photo.',
-        '',
-        'STRICT EXTRACTION RULES:',
-        '1. Ignore Chinese headers, instructions, school names, dates, page numbers, teacher ticks/stamps, score boxes, or student name/class lines.',
-        '2. Decide whether the worksheet shows:',
-        '   - "word-list": a list of vocabulary words or short phrases (put each item on its own newline in "extractedText", stripping leading item numbers like "1.", "(1)", or bullet dots).',
-        '   - "passage": connected sentences or a paragraph (preserve exact English wording, capitals, and punctuation in "extractedText").',
-        '3. Keep the English spelling and punctuation faithful to the printed worksheet.',
-        '4. Suggest a short, kid-friendly English title in "suggestedTitle" (3-6 words, e.g. "Unit 4 Weather Vocabulary" or "Trip to Ocean Park").',
-        '5. If there is no readable English dictation text in the photo, return "" for "extractedText".',
-        '',
-        'Return ONLY valid JSON with these exact keys:',
-        '{',
-        '  "extractedText": "clean English words separated by \\n or clean English passage",',
-        '  "detectedMode": "passage" | "word-list",',
-        '  "suggestedTitle": "short English title"',
-        '}',
-      ].join('\n');
+      const requestedMode = body.mode === 'passage' ? 'passage' : null;
+
+      const extractPrompt =
+        requestedMode === 'passage'
+          ? [
+              'Extract ONLY the English reading passage from this Hong Kong primary school book page or reading worksheet photo.',
+              '',
+              'STRICT EXTRACTION RULES:',
+              '1. Ignore Chinese headers, instructions, school names, dates, page numbers, teacher ticks/stamps, score boxes, comprehension questions, or student name/class lines.',
+              '2. Preserve the exact English reading passage wording, paragraph flow, capitals, and punctuation in "extractedText".',
+              '3. Keep "detectedMode" as "passage".',
+              '4. Suggest a short, kid-friendly English title in "suggestedTitle" (3-6 words, e.g. "A Sunny Picnic" or "My Trip to Tai O").',
+              '5. If there is no readable English reading passage in the photo, return "" for "extractedText".',
+              '',
+              'Return ONLY valid JSON with these exact keys:',
+              '{',
+              '  "extractedText": "clean English reading passage",',
+              '  "detectedMode": "passage",',
+              '  "suggestedTitle": "short English title"',
+              '}',
+            ].join('\n')
+          : [
+              'Extract ONLY the English dictation words, phrases, or passage from this Hong Kong primary school worksheet photo.',
+              '',
+              'STRICT EXTRACTION RULES:',
+              '1. Ignore Chinese headers, instructions, school names, dates, page numbers, teacher ticks/stamps, score boxes, or student name/class lines.',
+              '2. Decide whether the worksheet shows:',
+              '   - "word-list": a list of vocabulary words or short phrases (put each item on its own newline in "extractedText", stripping leading item numbers like "1.", "(1)", or bullet dots).',
+              '   - "passage": connected sentences or a paragraph (preserve exact English wording, capitals, and punctuation in "extractedText").',
+              '3. Keep the English spelling and punctuation faithful to the printed worksheet.',
+              '4. Suggest a short, kid-friendly English title in "suggestedTitle" (3-6 words, e.g. "Unit 4 Weather Vocabulary" or "Trip to Ocean Park").',
+              '5. If there is no readable English dictation text in the photo, return "" for "extractedText".',
+              '',
+              'Return ONLY valid JSON with these exact keys:',
+              '{',
+              '  "extractedText": "clean English words separated by \\n or clean English passage",',
+              '  "detectedMode": "passage" | "word-list",',
+              '  "suggestedTitle": "short English title"',
+              '}',
+            ].join('\n');
 
       const systemInstructionText =
-        'You are an accurate OCR assistant for Hong Kong primary school English dictation handouts (默書紙). Extract only the clean English dictation target text and ignore Chinese headers, dates, page numbers, teacher marks, and student name lines.';
+        requestedMode === 'passage'
+          ? 'You are an accurate OCR assistant for Hong Kong primary school English reading passages and storybooks. Extract only the clean English reading passage text and ignore Chinese headers, dates, page numbers, comprehension exercises, teacher marks, and student name lines.'
+          : 'You are an accurate OCR assistant for Hong Kong primary school English dictation handouts (默書紙). Extract only the clean English dictation target text and ignore Chinese headers, dates, page numbers, teacher marks, and student name lines.';
 
       const callExtractModel = async (
         model: string,
@@ -3218,6 +3242,271 @@ async function createServer() {
     }
   });
 
+  app.post('/api/read-aloud/proofread', async (req, res) => {
+    try {
+      const { client: ai, error: clientError } = getGeminiClient();
+      if (!ai) {
+        return res.status(500).json({
+          error: 'The Gemini API key is not configured on the server yet.',
+          details: clientError || 'process.env.GEMINI_API_KEY is missing or still set to the placeholder value.',
+        });
+      }
+
+      const body = req.body as Record<string, unknown> | undefined;
+      if (!body || typeof body !== 'object') {
+        return res.status(400).json({
+          error: 'Invalid request payload.',
+          details: 'Request body must be a JSON object.',
+        });
+      }
+
+      const text = typeof body.text === 'string' ? body.text.trim() : '';
+      const rawLevel = typeof body.level === 'string' && body.level.trim() ? body.level.trim() : 'P3';
+
+      if (!text) {
+        return res.status(400).json({
+          error: 'Please type or paste a reading passage before running Quick Check.',
+          details: 'text is empty.',
+        });
+      }
+      if (text.length > 1500) {
+        return res.status(400).json({
+          error: 'Your passage is over 1500 characters. Please shorten it slightly for Quick Check.',
+          details: `text length ${text.length} exceeds 1500 characters.`,
+        });
+      }
+      if (!ALLOWED_LEVELS.has(rawLevel)) {
+        return res.status(400).json({
+          error: 'Invalid primary level selected.',
+          details: `Unsupported level "${rawLevel}". Expected P1, P2, P3, P4, P5, or P6.`,
+        });
+      }
+
+      const levelProfile = getLevelGradingProfile(rawLevel);
+      const isLowerPrimary = rawLevel === 'P1' || rawLevel === 'P2';
+
+      const proofreadPrompt = [
+        `Do a gentle, highlight-only Quick Check on this Hong Kong ${levelProfile.bandLabel} student's English reading passage before they read it aloud.`,
+        '',
+        'STUDENT PASSAGE:',
+        '"""',
+        text,
+        '"""',
+        '',
+        'STRICT HIGHLIGHT-ONLY RULES:',
+        '1. NEVER rewrite the student\'s passage, change their voice, or suggest stylistic rewrites.',
+        '2. Return UP TO 6 gentle highlights focusing ONLY on:',
+        '   - "spelling": clear spelling slips (e.g., "freind" -> "friend", "becuase" -> "because")',
+        '   - "ending": missing -ed, -s, or -es endings (e.g., "walk yesterday" -> "walked yesterday", "two apple" -> "two apples")',
+        '   - "punctuation": missing punctuation pauses that help when reading aloud (missing full stop, comma, or question mark)',
+        '   - "grammar": common HK primary ESL grammar slips (e.g., "There have" -> "There are", "I very like" -> "I really like", "He go" -> "He goes")',
+        '3. Every "original" MUST be copied verbatim (exact character-for-character substring from STUDENT PASSAGE, ideally 1 to 6 words) so it can be highlighted in-place.',
+        '4. Every "suggestion" MUST replace ONLY that "original" snippet (never rewrite the whole sentence).',
+        `5. Write each "reason" in 1 short, warm ${isLowerPrimary ? 'extra-gentle P1-P2 ' : ''}English sentence for a primary student (no Chinese characters).`,
+        '6. Write "encouragement" as 1 warm, specific positive sentence praising their writing or readiness to read aloud.',
+        '7. If the text already looks clear and accurate, return "highlights": [].',
+        '',
+        'Return ONLY valid JSON with these exact keys:',
+        '{',
+        '  "encouragement": "short 1-sentence positive comment",',
+        '  "highlights": [',
+        '    {',
+        '      "id": "hl-1",',
+        '      "original": "exact verbatim snippet from the passage",',
+        '      "suggestion": "gentle replacement for only that snippet",',
+        '      "reason": "1 short kid-friendly teacher note",',
+        '      "category": "spelling" | "grammar" | "punctuation" | "ending"',
+        '    }',
+        '  ]',
+        '}',
+      ].join('\n');
+
+      const systemInstructionText = `Act as a gentle, encouraging Hong Kong ${levelProfile.bandLabel} English teacher doing a highlight-only Quick Check before a student reads aloud. Never rewrite the student's text or change their voice and ideas. Return only JSON matching the requested schema, using 100% English.`;
+
+      const callProofreadModel = async (
+        model: string,
+        timeoutMs: number,
+        useLowThinking: boolean,
+      ) => {
+        const config: Record<string, unknown> = {
+          systemInstruction: systemInstructionText,
+          responseMimeType: 'application/json',
+        };
+        if (useLowThinking) {
+          config.thinkingConfig = { thinkingLevel: ThinkingLevel.LOW };
+        }
+        const response = await withTimeout(
+          (signal) =>
+            ai.models.generateContent({
+              model,
+              contents: { parts: [{ text: proofreadPrompt }] },
+              config: {
+                ...config,
+                abortSignal: signal,
+              },
+            }),
+          timeoutMs,
+          `Gemini Read Aloud quick check (${model})`,
+        );
+        return (response.text ?? '').trim();
+      };
+
+      let responseText = '';
+      let modelUsed = '';
+      let lastModelErr: unknown = null;
+
+      for (let i = 0; i < EVALUATE_MODEL_CHAIN.length; i++) {
+        const candidateModel = EVALUATE_MODEL_CHAIN[i];
+        try {
+          try {
+            responseText = await callProofreadModel(candidateModel, 18_000, true);
+          } catch (thinkingErr) {
+            const errStatus = getErrorStatus(thinkingErr);
+            const errMsg = extractErrorDetails(thinkingErr).toLowerCase();
+            if (errStatus === 400 && errMsg.includes('thinking')) {
+              responseText = await callProofreadModel(candidateModel, 16_000, false);
+            } else {
+              throw thinkingErr;
+            }
+          }
+          modelUsed = candidateModel;
+          break;
+        } catch (modelErr) {
+          lastModelErr = modelErr;
+          const status = getErrorStatus(modelErr);
+          const msg = extractErrorDetails(modelErr).toLowerCase();
+          const shouldSwitch =
+            status === 503 ||
+            status === 429 ||
+            status === 500 ||
+            status === 404 ||
+            msg.includes('503') ||
+            msg.includes('429') ||
+            msg.includes('500') ||
+            msg.includes('unavailable') ||
+            msg.includes('resource_exhausted') ||
+            msg.includes('rate limit') ||
+            msg.includes('timed out');
+
+          const hasNext = i < EVALUATE_MODEL_CHAIN.length - 1;
+          if (!shouldSwitch || !hasNext) {
+            throw modelErr;
+          }
+          console.warn(
+            `Read Aloud proofread model ${candidateModel} failed (status=${status ?? 'unknown'}, msg=${msg}). Switching to ${EVALUATE_MODEL_CHAIN[i + 1]}...`,
+          );
+          await sleep(1000);
+        }
+      }
+
+      if (!responseText) {
+        if (lastModelErr) throw lastModelErr;
+        return res.status(502).json({
+          error: 'Quick Check could not respond right now. Please try again.',
+          details: 'Model returned empty response.text.',
+        });
+      }
+
+      const parsed = parseModelJsonObject(responseText);
+      if (!parsed) {
+        return res.status(502).json({
+          error: 'Quick Check returned invalid JSON. Please try again.',
+          details: 'Model JSON output could not be parsed as an object.',
+        });
+      }
+
+      const validCategories = new Set(['spelling', 'grammar', 'punctuation', 'ending']);
+      const seenOriginals = new Set<string>();
+      const highlights: Array<{
+        id: string;
+        original: string;
+        suggestion: string;
+        reason: string;
+        category: 'spelling' | 'grammar' | 'punctuation' | 'ending';
+      }> = [];
+
+      if (Array.isArray(parsed.highlights)) {
+        const lowerText = text.toLowerCase();
+        for (const item of parsed.highlights) {
+          if (!item || typeof item !== 'object' || Array.isArray(item)) continue;
+          const rec = item as Record<string, unknown>;
+          const rawOriginal = typeof rec.original === 'string' ? rec.original.trim() : '';
+          const suggestion = typeof rec.suggestion === 'string' ? rec.suggestion.trim() : '';
+          if (!rawOriginal || !suggestion || rawOriginal === suggestion) continue;
+
+          // Ensure original matches an exact substring in the student's text
+          let matchedOriginal = '';
+          if (text.includes(rawOriginal)) {
+            matchedOriginal = rawOriginal;
+          } else {
+            const idx = lowerText.indexOf(rawOriginal.toLowerCase());
+            if (idx !== -1) {
+              matchedOriginal = text.slice(idx, idx + rawOriginal.length);
+            }
+          }
+          if (!matchedOriginal || matchedOriginal === suggestion) continue;
+
+          const dedupKey = matchedOriginal.toLowerCase();
+          if (seenOriginals.has(dedupKey)) continue;
+          seenOriginals.add(dedupKey);
+
+          const rawCategory = typeof rec.category === 'string' ? rec.category.trim().toLowerCase() : '';
+          const category = (
+            validCategories.has(rawCategory) ? rawCategory : 'grammar'
+          ) as 'spelling' | 'grammar' | 'punctuation' | 'ending';
+
+          const reason =
+            typeof rec.reason === 'string' && rec.reason.trim()
+              ? rec.reason.trim().slice(0, 220)
+              : `Try "${suggestion}" here for clearer reading.`;
+
+          highlights.push({
+            id: `hl-${highlights.length + 1}`,
+            original: matchedOriginal,
+            suggestion: suggestion.slice(0, 160),
+            reason,
+            category,
+          });
+          if (highlights.length >= 6) break;
+        }
+      }
+
+      const encouragement =
+        typeof parsed.encouragement === 'string' && parsed.encouragement.trim()
+          ? parsed.encouragement.trim().slice(0, 220)
+          : highlights.length === 0
+            ? 'Your passage looks clear and ready to read aloud!'
+            : 'Nice writing! Take a quick peek at the highlighted spots or read it aloud as-is.';
+
+      return res.status(200).json({
+        ok: true,
+        encouragement,
+        highlights,
+        modelUsed,
+      });
+    } catch (err) {
+      console.error('Read Aloud proofread error:', err);
+      const details = extractErrorDetails(err);
+      if (isRateLimitError(err)) {
+        return res.status(429).json({
+          error: 'Quick Check is busy right now (rate limit). Please wait a few seconds and try again.',
+          details,
+        });
+      }
+      const status = getErrorStatus(err);
+      if (status === 400 || status === 403) {
+        return res.status(status).json({
+          error: 'Gemini rejected the Quick Check request or API key.',
+          details,
+        });
+      }
+      return res.status(500).json({
+        error: 'Something went wrong during Quick Check. You can still save or read your passage right away!',
+        details,
+      });
+    }
+  });
+
   app.all('/api/*', (_req, res) => {
     res.status(404).json({
       error: 'API route not found.',
@@ -3229,18 +3518,30 @@ async function createServer() {
   let viteServer: { middlewares: express.RequestHandler; close: () => Promise<void> } | null = null;
 
   if (process.env.NODE_ENV !== 'production') {
-    const { createServer: createViteServer } = await import('vite');
     const disableHmr = process.env.DISABLE_HMR === 'true';
-    const vite = await createViteServer({
-      server: {
-        middlewareMode: true,
-        hmr: disableHmr ? false : true,
-        ws: disableHmr ? false : { server: httpServer },
-      },
-      appType: 'spa',
+    const viteReadyPromise: Promise<express.RequestHandler> = (async () => {
+      const { createServer: createViteServer } = await import('vite');
+      const vite = await createViteServer({
+        server: {
+          middlewareMode: true,
+          hmr: disableHmr ? false : true,
+          ws: disableHmr ? false : { server: httpServer },
+        },
+        appType: 'spa',
+      });
+      viteServer = vite;
+      return vite.middlewares;
+    })();
+
+    viteReadyPromise.catch((err) => {
+      console.error('Failed to initialize Vite dev middleware:', err);
     });
-    viteServer = vite;
-    app.use(vite.middlewares);
+
+    app.use((req, res, next) => {
+      viteReadyPromise
+        .then((middlewares) => middlewares(req, res, next))
+        .catch(next);
+    });
   } else {
     const distDir = path.resolve(__dirname, 'dist');
     if (fs.existsSync(distDir)) {

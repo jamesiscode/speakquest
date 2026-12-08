@@ -67,7 +67,7 @@ export function ResetDataModal({
         </div>
 
         <p className="text-sm leading-relaxed text-slate-600">
-          This will erase all Escape Room progress, earned badges, and saved level or voice settings from this browser.
+          This will erase all Escape Room progress, earned stars &amp; badges, saved dictation lists, custom reading passages, practice history, and level or voice settings from this browser.
         </p>
 
         <div className="rounded-xl border border-amber-200 bg-amber-50/70 px-3.5 py-2.5 text-xs text-amber-900 leading-relaxed">

@@ -23,7 +23,180 @@ import { SpeechAnalysisMeter } from './SpeechAnalysisMeter';
 
 const DEFAULT_PREP_SECONDS = 60;
 const MAX_RECORD_SECONDS = 120;
-const HARBOUR_ILLUSTRATION_URL = '/src/assets/images/hk_harbour_storybook_1795946862541.jpg';
+
+function ReadAloudStorybookSvg() {
+  return (
+    <svg
+      viewBox="0 0 400 300"
+      fill="none"
+      aria-hidden="true"
+      className="h-full w-full select-none"
+    >
+      <defs>
+        <linearGradient id="raSkyBg" x1="0" y1="0" x2="400" y2="300" gradientUnits="userSpaceOnUse">
+          <stop offset="0%" stopColor="#F0F9FF" />
+          <stop offset="55%" stopColor="#E0F2FE" />
+          <stop offset="100%" stopColor="#FEF3C7" stopOpacity="0.65" />
+        </linearGradient>
+        <linearGradient id="raSunGlow" x1="322" y1="24" x2="322" y2="96" gradientUnits="userSpaceOnUse">
+          <stop offset="0%" stopColor="#FDE68A" />
+          <stop offset="100%" stopColor="#FDBA74" stopOpacity="0.55" />
+        </linearGradient>
+        <linearGradient id="raMicBody" x1="176" y1="68" x2="224" y2="152" gradientUnits="userSpaceOnUse">
+          <stop offset="0%" stopColor="#0EA5E9" />
+          <stop offset="100%" stopColor="#0284C7" />
+        </linearGradient>
+        <linearGradient id="raBookCover" x1="68" y1="186" x2="332" y2="256" gradientUnits="userSpaceOnUse">
+          <stop offset="0%" stopColor="#0D9488" />
+          <stop offset="100%" stopColor="#0F766E" />
+        </linearGradient>
+      </defs>
+
+      {/* Soft storybook sky backdrop */}
+      <rect width="400" height="300" fill="url(#raSkyBg)" />
+
+      {/* Warm sun & dotted halo */}
+      <circle cx="322" cy="58" r="28" fill="url(#raSunGlow)" />
+      <circle
+        cx="322"
+        cy="58"
+        r="40"
+        stroke="#F59E0B"
+        strokeWidth="1.75"
+        strokeDasharray="4 6"
+        opacity="0.45"
+      />
+
+      {/* Soft storybook clouds */}
+      <path
+        d="M52 72 C52 65 58 60 65 60 C68 54 76 51 83 54 C89 52 96 57 97 64 C103 65 107 70 107 76 H52 Z"
+        fill="#FFFFFF"
+        opacity="0.88"
+      />
+      <path
+        d="M286 112 C286 107 291 103 296 103 C299 98 305 96 310 99 C315 97 320 101 321 106 C325 107 328 110 328 115 H286 Z"
+        fill="#FFFFFF"
+        opacity="0.78"
+      />
+
+      {/* Soft studio spotlight halo behind microphone */}
+      <circle cx="200" cy="126" r="76" fill="#FFFFFF" opacity="0.6" />
+
+      {/* Warm soundwave arcs (amber & coral-warm + sky) */}
+      <path
+        d="M142 86 C125 106 125 138 142 158"
+        stroke="#F59E0B"
+        strokeWidth="5"
+        strokeLinecap="round"
+        opacity="0.85"
+      />
+      <path
+        d="M122 70 C98 100 98 144 122 174"
+        stroke="#FBBF24"
+        strokeWidth="4"
+        strokeLinecap="round"
+        opacity="0.65"
+      />
+      <path
+        d="M258 86 C275 106 275 138 258 158"
+        stroke="#F59E0B"
+        strokeWidth="5"
+        strokeLinecap="round"
+        opacity="0.85"
+      />
+      <path
+        d="M278 70 C302 100 302 144 278 174"
+        stroke="#FBBF24"
+        strokeWidth="4"
+        strokeLinecap="round"
+        opacity="0.65"
+      />
+
+      {/* Friendly studio microphone */}
+      <rect x="174" y="64" width="52" height="84" rx="26" fill="url(#raMicBody)" />
+      <rect x="184" y="74" width="32" height="44" rx="16" fill="#7DD3FC" opacity="0.45" />
+      <path
+        d="M184 90 H216 M184 101 H216 M184 112 H216"
+        stroke="#E0F2FE"
+        strokeWidth="2.8"
+        strokeLinecap="round"
+      />
+      {/* Friendly microphone eyes & smile */}
+      <circle cx="192" cy="127" r="2.8" fill="#FFFFFF" />
+      <circle cx="208" cy="127" r="2.8" fill="#FFFFFF" />
+      <path
+        d="M194 134 C197 137 203 137 206 134"
+        stroke="#FFFFFF"
+        strokeWidth="2.4"
+        strokeLinecap="round"
+      />
+
+      {/* Microphone cradle & stand */}
+      <path
+        d="M158 118 C158 144 176 162 200 162 C224 162 242 144 242 118"
+        stroke="#0369A1"
+        strokeWidth="5.5"
+        strokeLinecap="round"
+      />
+      <path d="M200 162 V186" stroke="#0369A1" strokeWidth="5.5" strokeLinecap="round" />
+      <ellipse cx="200" cy="188" rx="24" ry="5.5" fill="#0369A1" opacity="0.22" />
+
+      {/* Open reading book */}
+      <g>
+        {/* Outer cover */}
+        <path
+          d="M70 192 C70 186 75 182 81 182 H190 L200 190 L210 182 H319 C325 182 330 186 330 192 V252 C330 258 325 262 319 262 H212 L200 268 L188 262 H81 C75 262 70 258 70 252 Z"
+          fill="url(#raBookCover)"
+        />
+        {/* Left white page */}
+        <path
+          d="M82 184 C118 176 164 178 198 192 V252 C164 240 118 240 82 248 Z"
+          fill="#FFFFFF"
+          stroke="#CBD5E1"
+          strokeWidth="2"
+        />
+        {/* Right white page */}
+        <path
+          d="M318 184 C282 176 236 178 202 192 V252 C236 240 282 240 318 248 Z"
+          fill="#FFFFFF"
+          stroke="#CBD5E1"
+          strokeWidth="2"
+        />
+        {/* Center spine fold */}
+        <path d="M200 191 V255" stroke="#94A3B8" strokeWidth="2.5" strokeLinecap="round" />
+
+        {/* Left page text lines */}
+        <path d="M98 199 C125 194 156 195 182 203" stroke="#0EA5E9" strokeWidth="4" strokeLinecap="round" opacity="0.85" />
+        <path d="M98 212 C125 207 156 208 182 216" stroke="#BAE6FD" strokeWidth="4" strokeLinecap="round" />
+        <path d="M98 225 C125 220 154 221 176 228" stroke="#BAE6FD" strokeWidth="4" strokeLinecap="round" />
+        <path d="M98 238 C122 234 148 234 168 240" stroke="#FDE68A" strokeWidth="4" strokeLinecap="round" />
+
+        {/* Right page text lines */}
+        <path d="M218 203 C244 195 275 194 302 199" stroke="#10B981" strokeWidth="4" strokeLinecap="round" opacity="0.8" />
+        <path d="M218 216 C244 208 275 207 302 212" stroke="#A7F3D0" strokeWidth="4" strokeLinecap="round" />
+        <path d="M222 228 C246 221 275 220 302 225" stroke="#A7F3D0" strokeWidth="4" strokeLinecap="round" />
+        <path d="M228 240 C250 234 276 234 298 238" stroke="#FDE68A" strokeWidth="4" strokeLinecap="round" />
+
+        {/* Cheerful coral bookmark ribbon */}
+        <path d="M238 244 V276 L246 269 L254 276 V243 Z" fill="#F43F5E" />
+      </g>
+
+      {/* Playful floating musical / story sparkles */}
+      <circle cx="96" cy="128" r="5" fill="#10B981" opacity="0.8" />
+      <circle cx="308" cy="144" r="5.5" fill="#6366F1" opacity="0.7" />
+      <path
+        d="M148 52 L151 59 L158 62 L151 65 L148 72 L145 65 L138 62 L145 59 Z"
+        fill="#F59E0B"
+        opacity="0.85"
+      />
+      <path
+        d="M256 46 L258 51 L263 53 L258 55 L256 60 L254 55 L249 53 L254 51 Z"
+        fill="#0EA5E9"
+        opacity="0.8"
+      />
+    </svg>
+  );
+}
 
 const PREP_OPTIONS = [
   { label: 'No Prep (0s)', seconds: 0 },
@@ -174,7 +347,6 @@ export function ReadAloudStudio({
   const [gradingDone, setGradingDone] = useState<boolean>(false);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [errorDetails, setErrorDetails] = useState<string | null>(null);
-  const [imageLoadFailed, setImageLoadFailed] = useState<boolean>(false);
 
   const mediaRecorderRef = useRef<MediaRecorder | null>(null);
   const audioChunksRef = useRef<Blob[]>([]);
@@ -361,7 +533,7 @@ export function ReadAloudStudio({
 
     if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia || typeof MediaRecorder === 'undefined') {
       setErrorMessage(
-        'Microphone recording is not supported in this browser. Please use Google Chrome on desktop or Android.',
+        'Microphone recording is not supported in this browser. Please use Google Chrome or Safari on desktop, iPad, or mobile.',
       );
       return;
     }
@@ -446,7 +618,7 @@ export function ReadAloudStudio({
       stopMediaTracks();
       const message =
         err instanceof DOMException && (err.name === 'NotAllowedError' || err.name === 'PermissionDeniedError')
-          ? 'Microphone access was blocked. Please allow microphone permission in Chrome and click Start Recording.'
+          ? 'Microphone access was blocked. Please allow microphone permission in Google Chrome or Safari and click Start Recording.'
           : 'Could not access your microphone. Please check that a microphone is connected and try again.';
       setErrorMessage(message);
     }
@@ -973,23 +1145,8 @@ export function ReadAloudStudio({
         {asideTopContent}
         <div className="overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-sm">
           {showHarbourIllustration && (
-            <div className="aspect-[4/3] w-full bg-sky-50 overflow-hidden">
-              {!imageLoadFailed ? (
-                <img
-                  src={HARBOUR_ILLUSTRATION_URL}
-                  alt="Sunny Hong Kong Victoria Harbour illustration with a green Star Ferry"
-                  referrerPolicy="no-referrer"
-                  onError={() => setImageLoadFailed(true)}
-                  className="h-full w-full object-cover"
-                />
-              ) : (
-                <div className="h-full w-full flex flex-col items-center justify-center p-6 text-center bg-gradient-to-br from-sky-50 to-emerald-50">
-                  <BookOpen className="h-10 w-10 text-sky-600 mb-2" aria-hidden="true" />
-                  <p className="font-display text-base font-semibold text-slate-800">
-                    Hong Kong Read Aloud Studio
-                  </p>
-                </div>
-              )}
+            <div className="aspect-[4/3] w-full bg-sky-50 overflow-hidden border-b border-slate-100">
+              <ReadAloudStorybookSvg />
             </div>
           )}
 

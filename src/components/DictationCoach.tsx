@@ -11,6 +11,7 @@ import {
   Check,
   CheckCircle2,
   ClipboardPaste,
+  Clock,
   Eye,
   EyeOff,
   FileText,
@@ -183,6 +184,118 @@ function cleanWordListItem(rawLine: string): string {
   return rawLine
     .replace(/^\s*(?:\(\d+\)|\d+[.)]|[•\-*])\s*/, '')
     .trim();
+}
+
+const PASSAGE_FILLER_WORDS = new Set([
+  'about',
+  'after',
+  'also',
+  'because',
+  'been',
+  'before',
+  'could',
+  'down',
+  'each',
+  'even',
+  'every',
+  'from',
+  'have',
+  'here',
+  'hers',
+  'into',
+  'just',
+  'many',
+  'mine',
+  'more',
+  'most',
+  'much',
+  'only',
+  'other',
+  'ours',
+  'over',
+  'should',
+  'some',
+  'such',
+  'than',
+  'that',
+  'their',
+  'them',
+  'then',
+  'there',
+  'these',
+  'they',
+  'this',
+  'those',
+  'under',
+  'very',
+  'well',
+  'were',
+  'what',
+  'when',
+  'where',
+  'which',
+  'while',
+  'will',
+  'with',
+  'would',
+  'your',
+]);
+
+function extractWarmUpWords(rawText: string, mode: DictationMode): string[] {
+  const seen = new Set<string>();
+
+  if (mode === 'word-list') {
+    const items = rawText
+      .split(/\r?\n/)
+      .map(cleanWordListItem)
+      .filter(Boolean);
+    const result: string[] = [];
+    for (const item of items) {
+      const key = item.toLowerCase();
+      if (seen.has(key)) continue;
+      seen.add(key);
+      result.push(item);
+    }
+    return result;
+  }
+
+  const tokens = rawText
+    .split(/\s+/)
+    .map((t) =>
+      t
+        .replace(/^[^A-Za-z0-9'’‘-]+|[^A-Za-z0-9'’‘-]+$/g, '')
+        .replace(/[’‘]/g, "'")
+        .trim(),
+    )
+    .filter((t) => /[A-Za-z]/.test(t));
+
+  const primary: string[] = [];
+  for (const token of tokens) {
+    const lettersOnly = token.replace(/[^A-Za-z]/g, '');
+    const lower = token.toLowerCase();
+    if (lettersOnly.length <= 3 || PASSAGE_FILLER_WORDS.has(lower)) continue;
+    if (seen.has(lower)) continue;
+    seen.add(lower);
+    primary.push(token);
+    if (primary.length >= 12) break;
+  }
+
+  if (primary.length >= 3) {
+    return primary;
+  }
+
+  // Fallback for very short lower-primary passages: include 3-letter content words too
+  const fallback = [...primary];
+  for (const token of tokens) {
+    const lettersOnly = token.replace(/[^A-Za-z]/g, '');
+    const lower = token.toLowerCase();
+    if (lettersOnly.length < 3 || PASSAGE_FILLER_WORDS.has(lower)) continue;
+    if (seen.has(lower)) continue;
+    seen.add(lower);
+    fallback.push(token);
+    if (fallback.length >= 12) break;
+  }
+  return fallback;
 }
 
 function splitPassageIntoChunks(rawText: string): string[] {
@@ -424,6 +537,13 @@ export function DictationCoach({
   const [handoutNotice, setHandoutNotice] = useState<string | null>(null);
   const [handoutPreviewUrl, setHandoutPreviewUrl] = useState<string | null>(null);
 
+  // Warm-Up (pre-test Study First) state
+  const [warmupActive, setWarmupActive] = useState<boolean>(false);
+  const [warmupSecondsLeft, setWarmupSecondsLeft] = useState<number>(30);
+  const [warmupTimed, setWarmupTimed] = useState<boolean>(true);
+  const [warmupLoadingWord, setWarmupLoadingWord] = useState<string | null>(null);
+  const [warmupSpeakingWord, setWarmupSpeakingWord] = useState<string | null>(null);
+
   // Step 2: Teacher peek & 3-pass reader state
   const [peekConfirmOpen, setPeekConfirmOpen] = useState<boolean>(false);
   const [teacherPeekVisible, setTeacherPeekVisible] = useState<boolean>(false);
@@ -524,6 +644,11 @@ export function DictationCoach({
     [targetText, dictationMode],
   );
 
+  const warmUpWords = useMemo(
+    () => extractWarmUpWords(targetText, dictationMode),
+    [targetText, dictationMode],
+  );
+
   const clearPass2Timer = useCallback(() => {
     if (pass2TimerRef.current !== null) {
       window.clearInterval(pass2TimerRef.current);
@@ -551,6 +676,8 @@ export function DictationCoach({
     setTtsPlaying(false);
     setHearingMistakeId(null);
     setLoadingMistakeId(null);
+    setWarmupLoadingWord(null);
+    setWarmupSpeakingWord(null);
     stopSpeaking();
   }, [clearPass2Prefetch, clearPass2Timer]);
 
@@ -634,13 +761,22 @@ export function DictationCoach({
   }, [pass2Index]);
 
   useEffect(() => {
-    if (step === 2 && submissionType === 'typed' && shouldFocusTypingRef.current) {
+    if (step === 2 && !warmupActive && submissionType === 'typed' && shouldFocusTypingRef.current) {
       shouldFocusTypingRef.current = false;
       window.requestAnimationFrame(() => {
         typingTextareaRef.current?.focus({ preventScroll: true });
       });
     }
-  }, [step, submissionType]);
+  }, [step, submissionType, warmupActive]);
+
+  // Optional 30-second countdown timer during Warm-Up (never auto-advances)
+  useEffect(() => {
+    if (step !== 2 || !warmupActive || !warmupTimed || warmupSecondsLeft <= 0) return;
+    const timer = window.setInterval(() => {
+      setWarmupSecondsLeft((prev) => (prev <= 1 ? 0 : prev - 1));
+    }, 1000);
+    return () => window.clearInterval(timer);
+  }, [step, warmupActive, warmupTimed, warmupSecondsLeft]);
 
   useEffect(() => {
     const unregister = registerAudioStopper(() => {
@@ -657,6 +793,8 @@ export function DictationCoach({
       setTtsPlaying(false);
       setHearingMistakeId(null);
       setLoadingMistakeId(null);
+      setWarmupLoadingWord(null);
+      setWarmupSpeakingWord(null);
     });
     return unregister;
   }, [clearPass2Prefetch, clearPass2Timer]);
@@ -714,6 +852,7 @@ export function DictationCoach({
   const navigateToStep = useCallback(
     (nextStep: DictationStep) => {
       stopAllDictationPlayback();
+      setWarmupActive(false);
       if (nextStep !== 3) {
         resetBonusRecorder();
       }
@@ -790,9 +929,76 @@ export function DictationCoach({
       setSessionPersonalBest(false);
       setSessionFixItBonusClaimed(false);
       setSummaryCardOpen(false);
+      setWarmupSecondsLeft(30);
+      setWarmupTimed(true);
+      setWarmupLoadingWord(null);
+      setWarmupSpeakingWord(null);
+      setWarmupActive(true);
       setStep(2);
     },
     [resetBonusRecorder, selectedLevel, stopAllDictationPlayback],
+  );
+
+  const handleBeginDictationTestFromWarmup = useCallback(() => {
+    stopAllDictationPlayback();
+    setWarmupActive(false);
+    if (submissionType === 'typed') {
+      shouldFocusTypingRef.current = true;
+    }
+  }, [stopAllDictationPlayback, submissionType]);
+
+  const handleSpeakWarmUpWord = useCallback(
+    async (word: string) => {
+      const clean = word.trim();
+      if (!clean) return;
+      if (warmupSpeakingWord === clean || warmupLoadingWord === clean) {
+        stopAllDictationPlayback();
+        return;
+      }
+
+      stopAllDictationPlayback();
+      const myRunId = ++playbackRunIdRef.current;
+
+      let ttsPromise: Promise<void>;
+      suppressStopperRef.current = true;
+      try {
+        ttsPromise = speakWithAiTts(clean, {
+          voiceId: selectedVoice.id,
+          voiceKind: selectedVoice.voiceKind,
+          pace: 'slow',
+          onLoading: () => {
+            if (mountedRef.current && playbackRunIdRef.current === myRunId) {
+              setWarmupLoadingWord(clean);
+            }
+          },
+          onStart: () => {
+            if (!mountedRef.current || playbackRunIdRef.current !== myRunId) return;
+            setWarmupLoadingWord(null);
+            setWarmupSpeakingWord(clean);
+          },
+          onEnd: () => {
+            if (!mountedRef.current || playbackRunIdRef.current !== myRunId) return;
+            setWarmupLoadingWord(null);
+            setWarmupSpeakingWord((curr) => (curr === clean ? null : curr));
+          },
+          onError: () => {
+            if (!mountedRef.current || playbackRunIdRef.current !== myRunId) return;
+            setWarmupLoadingWord(null);
+            setWarmupSpeakingWord((curr) => (curr === clean ? null : curr));
+          },
+        });
+      } finally {
+        suppressStopperRef.current = false;
+      }
+      await ttsPromise;
+    },
+    [
+      selectedVoice.id,
+      selectedVoice.voiceKind,
+      stopAllDictationPlayback,
+      warmupLoadingWord,
+      warmupSpeakingWord,
+    ],
   );
 
   // Load saved dictation launched from My Progress modal (Practice or Edit)
@@ -1809,17 +2015,19 @@ export function DictationCoach({
   const pass2ProgressPercent =
     pass2Items.length > 0 ? Math.round(((pass2Index + 1) / pass2Items.length) * 100) : 0;
 
+  const isCompactTestStep = step === 2 && !warmupActive;
+
   return (
-    <div className={step === 2 ? 'space-y-3' : 'space-y-6'}>
-      {/* Top Banner + 3-Step Navigation (Compact single strip on Step 2 for zero-scroll Studio) */}
+    <div className={isCompactTestStep ? 'space-y-3' : 'space-y-6'}>
+      {/* Top Banner + 3-Step Navigation (Compact single strip on Step 2 Test for zero-scroll Studio) */}
       <section
         className={
-          step === 2
+          isCompactTestStep
             ? 'rounded-2xl border border-teal-200/90 bg-gradient-to-r from-white via-teal-50/45 to-indigo-50/40 px-4 py-2.5 shadow-sm'
             : 'rounded-2xl border border-teal-200/90 bg-gradient-to-br from-white via-teal-50/55 to-indigo-50/50 p-5 sm:p-6 shadow-sm space-y-4'
         }
       >
-        {step !== 2 ? (
+        {!isCompactTestStep ? (
           <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
             <div>
               <div className="flex flex-wrap items-center gap-2 text-xs font-semibold text-teal-800">
@@ -1853,21 +2061,26 @@ export function DictationCoach({
         {/* 3-Step Bar */}
         <div
           className={
-            step === 2
+            isCompactTestStep
               ? 'flex flex-col gap-2 md:flex-row md:items-center md:justify-between'
               : 'grid grid-cols-1 gap-2 sm:grid-cols-3 border-t border-teal-200/60 pt-4'
           }
         >
           <div
             className={
-              step === 2
+              isCompactTestStep
                 ? 'grid flex-1 grid-cols-3 gap-1.5'
                 : 'contents'
             }
           >
             {[
               { num: 1 as DictationStep, label: 'Step 1 · Load Dictation' },
-              { num: 2 as DictationStep, label: 'Step 2 · 3-Pass Dictation & Answer' },
+              {
+                num: 2 as DictationStep,
+                label: warmupActive
+                  ? 'Step 2 · Warm-Up & 3-Pass Test'
+                  : 'Step 2 · 3-Pass Dictation & Answer',
+              },
               { num: 3 as DictationStep, label: 'Step 3 · Audit, Fix-It & Bonus' },
             ].map((item) => {
               const isCurrent = step === item.num;
@@ -1887,7 +2100,7 @@ export function DictationCoach({
                     navigateToStep(item.num);
                   }}
                   className={`rounded-xl border font-bold transition-colors flex items-center justify-between gap-2 ${
-                    step === 2 ? 'px-2.5 py-1.5 text-[11px] sm:text-xs' : 'px-3.5 py-2.5 text-left text-xs'
+                    isCompactTestStep ? 'px-2.5 py-1.5 text-[11px] sm:text-xs' : 'px-3.5 py-2.5 text-left text-xs'
                   } ${
                     isCurrent
                       ? 'border-teal-600 bg-teal-600 text-white shadow-xs'
@@ -1905,7 +2118,7 @@ export function DictationCoach({
             })}
           </div>
 
-          {step === 2 && (
+          {isCompactTestStep && (
             <button
               type="button"
               onClick={() => navigateToStep(1)}
@@ -2048,7 +2261,7 @@ export function DictationCoach({
                   </span>
                 </div>
 
-                <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
+                <div className="grid grid-cols-1 gap-4 md:grid-cols-3">
                   {levelSamples.map((sample) => {
                     const isWordList = sample.mode === 'word-list';
                     const itemCount = isWordList
@@ -2487,9 +2700,226 @@ export function DictationCoach({
       )}
 
       {/* ================================================================
+          OPTIONAL PRE-TEST WARM-UP — STUDY FIRST (UNMOUNTS BEFORE TEST)
+         ================================================================ */}
+      {step === 2 && warmupActive && (
+        <section
+          aria-labelledby="warmup-heading"
+          className="rounded-2xl border border-teal-200 bg-white p-5 sm:p-6 shadow-sm space-y-5"
+        >
+          <div className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between border-b border-slate-100 pb-4">
+            <div className="space-y-1">
+              <div className="flex flex-wrap items-center gap-2 text-xs font-semibold text-teal-800">
+                <span className="rounded-md border border-teal-200 bg-teal-50 px-2 py-0.5">
+                  Optional Warm-Up
+                </span>
+                <span aria-hidden="true">·</span>
+                <span>{dictationTitle}</span>
+                <span aria-hidden="true">·</span>
+                <span className="text-slate-500">
+                  {dictationMode === 'word-list'
+                    ? `${warmUpWords.length} study items`
+                    : `${warmUpWords.length} key words from passage`}
+                </span>
+              </div>
+              <h2
+                id="warmup-heading"
+                className="font-display text-xl sm:text-2xl font-bold text-slate-900"
+              >
+                Warm-Up Words (Study First)
+              </h2>
+              <p className="text-xs sm:text-sm text-slate-600">
+                Tap any card to hear how it sounds and look closely at tricky spellings before your 3-pass dictation test.
+              </p>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2 shrink-0">
+              <select
+                aria-label="Choose teacher voice"
+                value={selectedVoice.id}
+                onChange={(e) => {
+                  stopAllDictationPlayback();
+                  onVoiceChange(e.target.value);
+                }}
+                className="rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-xs font-medium text-slate-700 cursor-pointer focus-visible:outline-2 focus-visible:outline-teal-600"
+              >
+                {voices.map((voice) => (
+                  <option key={voice.id} value={voice.id}>
+                    {voice.label}
+                  </option>
+                ))}
+              </select>
+
+              <button
+                type="button"
+                onClick={handleBeginDictationTestFromWarmup}
+                className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3.5 py-2 text-xs font-bold text-slate-700 transition-colors hover:bg-slate-50 whitespace-nowrap cursor-pointer"
+              >
+                <span>Skip to Dictation Test</span>
+                <ArrowRight className="h-3.5 w-3.5" aria-hidden="true" />
+              </button>
+            </div>
+          </div>
+
+          {/* Soft Optional 30-Second Countdown Helper */}
+          <div
+            className={`rounded-xl border px-4 py-3 flex flex-col gap-2.5 sm:flex-row sm:items-center sm:justify-between ${
+              warmupTimed && warmupSecondsLeft === 0
+                ? 'border-emerald-200 bg-emerald-50/75'
+                : 'border-sky-200 bg-sky-50/60'
+            }`}
+          >
+            <div className="flex items-center gap-2.5">
+              <Clock
+                className={`h-4 w-4 shrink-0 ${
+                  warmupTimed && warmupSecondsLeft === 0 ? 'text-emerald-700' : 'text-sky-700'
+                }`}
+                aria-hidden="true"
+              />
+              {warmupTimed ? (
+                warmupSecondsLeft === 0 ? (
+                  <p className="text-xs sm:text-sm font-semibold text-emerald-900">
+                    Warm-up complete! Start whenever you&apos;re ready.
+                  </p>
+                ) : (
+                  <p className="text-xs sm:text-sm text-slate-700 tabular-nums">
+                    Optional 30-second study timer:{' '}
+                    <strong className="font-bold text-sky-900">
+                      {formatSeconds(warmupSecondsLeft)}
+                    </strong>{' '}
+                    <span className="text-slate-500">(take your time — it won&apos;t auto-skip)</span>
+                  </p>
+                )
+              ) : (
+                <p className="text-xs sm:text-sm font-medium text-slate-700">
+                  Untimed self-paced review — listen and study as long as you like.
+                </p>
+              )}
+            </div>
+
+            <div className="flex items-center gap-2 shrink-0">
+              {warmupTimed ? (
+                <>
+                  {warmupSecondsLeft < 30 && (
+                    <button
+                      type="button"
+                      onClick={() => setWarmupSecondsLeft(30)}
+                      className="rounded-lg border border-slate-200 bg-white px-2.5 py-1 text-xs font-semibold text-slate-700 hover:bg-slate-50 cursor-pointer"
+                    >
+                      Restart 30s
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    onClick={() => setWarmupTimed(false)}
+                    className="rounded-lg border border-slate-200 bg-white px-2.5 py-1 text-xs font-semibold text-slate-700 hover:bg-slate-50 cursor-pointer"
+                  >
+                    Stay Untimed
+                  </button>
+                </>
+              ) : (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setWarmupSecondsLeft(30);
+                    setWarmupTimed(true);
+                  }}
+                  className="rounded-lg border border-sky-200 bg-white px-2.5 py-1 text-xs font-semibold text-sky-800 hover:bg-sky-50 cursor-pointer"
+                >
+                  Start 30s Timer
+                </button>
+              )}
+            </div>
+          </div>
+
+          {/* Large, Clean Tap-to-Hear Word Cards */}
+          {warmUpWords.length > 0 ? (
+            <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 md:grid-cols-4">
+              {warmUpWords.map((word) => {
+                const isSpeaking = warmupSpeakingWord === word;
+                const isLoading = warmupLoadingWord === word;
+                return (
+                  <button
+                    key={word}
+                    type="button"
+                    onClick={() => void handleSpeakWarmUpWord(word)}
+                    className={`group rounded-2xl border p-4 text-left transition-all cursor-pointer focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-teal-600 flex flex-col justify-between gap-2.5 ${
+                      isSpeaking
+                        ? 'border-teal-500 bg-teal-50 ring-2 ring-teal-500/25 shadow-sm'
+                        : isLoading
+                          ? 'border-sky-300 bg-sky-50/70'
+                          : 'border-slate-200 bg-slate-50/60 hover:border-teal-300 hover:bg-white hover:shadow-xs'
+                    }`}
+                  >
+                    <span className="font-display text-lg sm:text-xl font-bold text-slate-900 break-words leading-snug">
+                      {word}
+                    </span>
+                    <span
+                      className={`inline-flex items-center gap-1.5 text-xs font-semibold ${
+                        isSpeaking
+                          ? 'text-teal-700'
+                          : isLoading
+                            ? 'text-sky-700'
+                            : 'text-slate-500 group-hover:text-teal-700'
+                      }`}
+                    >
+                      {isLoading ? (
+                        <>
+                          <Loader2 className="h-3.5 w-3.5 animate-spin shrink-0" aria-hidden="true" />
+                          <span>Loading...</span>
+                        </>
+                      ) : isSpeaking ? (
+                        <>
+                          <Volume2 className="h-3.5 w-3.5 shrink-0 animate-pulse" aria-hidden="true" />
+                          <span>Speaking...</span>
+                        </>
+                      ) : (
+                        <>
+                          <Volume2 className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                          <span>Tap to hear</span>
+                        </>
+                      )}
+                    </span>
+                  </button>
+                );
+              })}
+            </div>
+          ) : (
+            <p className="rounded-xl border border-slate-200 bg-slate-50 p-4 text-sm text-slate-600">
+              Your dictation is ready! Click below whenever you want to start the 3-pass reader.
+            </p>
+          )}
+
+          {/* Prominent Start / Skip Footer */}
+          <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between border-t border-slate-100 pt-4">
+            <p className="text-xs text-slate-500">
+              All study words will be hidden as soon as the dictation test starts.
+            </p>
+            <div className="flex flex-wrap items-center gap-2.5">
+              <button
+                type="button"
+                onClick={handleBeginDictationTestFromWarmup}
+                className="rounded-xl border border-slate-200 bg-white px-4 py-2.5 text-xs font-bold text-slate-700 hover:bg-slate-50 cursor-pointer"
+              >
+                Skip to Dictation Test
+              </button>
+              <button
+                type="button"
+                onClick={handleBeginDictationTestFromWarmup}
+                className="inline-flex items-center justify-center gap-2 rounded-xl bg-teal-600 px-5 py-3 text-sm font-bold text-white shadow-xs transition-colors hover:bg-teal-700 cursor-pointer"
+              >
+                <span>I&apos;m Ready — Start Dictation Test</span>
+                <ArrowRight className="h-4 w-4" aria-hidden="true" />
+              </button>
+            </div>
+          </div>
+        </section>
+      )}
+
+      {/* ================================================================
           STEP 2 — COMPACT 3-PASS AUDIO BAR + ZERO-SCROLL WORKSPACE
          ================================================================ */}
-      {step === 2 && (
+      {step === 2 && !warmupActive && (
         <div className="space-y-3">
           {/* Compact 3-Pass AI Teacher Audio Control Bar */}
           <section className="rounded-2xl border border-slate-200 bg-white p-3.5 sm:p-4 shadow-sm space-y-2.5">
@@ -2900,9 +3330,9 @@ export function DictationCoach({
 
           {/* Directly Below: Type on Screen / Upload Paper Photo Workspace */}
           <section className="rounded-2xl border border-slate-200 bg-white p-3.5 sm:p-4 shadow-sm space-y-3">
-            <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="space-y-2.5">
               <div
-                className="inline-flex rounded-xl bg-slate-100 p-1"
+                className="grid grid-cols-1 gap-2.5 sm:grid-cols-2"
                 role="tablist"
                 aria-label="Choose how to submit your dictation"
               >
@@ -2915,15 +3345,32 @@ export function DictationCoach({
                     setStep2Error(null);
                     shouldFocusTypingRef.current = true;
                   }}
-                  className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-bold transition-colors whitespace-nowrap cursor-pointer ${
+                  className={`rounded-xl border p-3 text-left transition-all cursor-pointer flex flex-col justify-between gap-1.5 ${
                     submissionType === 'typed'
-                      ? 'bg-white text-teal-800 shadow-xs'
-                      : 'text-slate-600 hover:text-slate-900'
+                      ? 'border-teal-500 bg-teal-50/60 ring-2 ring-teal-500/20 shadow-2xs'
+                      : 'border-slate-200 bg-slate-50/50 hover:border-teal-300 hover:bg-white'
                   }`}
                 >
-                  <Keyboard className="h-3.5 w-3.5" aria-hidden="true" />
-                  Type on Screen
+                  <div className="flex items-center justify-between gap-2">
+                    <span
+                      className={`inline-flex items-center gap-1.5 text-xs sm:text-sm font-bold ${
+                        submissionType === 'typed' ? 'text-teal-900' : 'text-slate-800'
+                      }`}
+                    >
+                      <Keyboard className="h-4 w-4 shrink-0" aria-hidden="true" />
+                      <span>Type on Screen</span>
+                    </span>
+                    {submissionType === 'typed' && (
+                      <span className="text-xs font-semibold tabular-nums text-teal-800">
+                        {currentTypedWords} {currentTypedWords === 1 ? 'word' : 'words'}
+                      </span>
+                    )}
+                  </div>
+                  <p className="text-[11px] text-slate-600">
+                    Spellcheck is turned off, just like real dictation.
+                  </p>
                 </button>
+
                 <button
                   type="button"
                   role="tab"
@@ -2932,26 +3379,30 @@ export function DictationCoach({
                     setSubmissionType('photo');
                     setStep2Error(null);
                   }}
-                  className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-bold transition-colors whitespace-nowrap cursor-pointer ${
+                  className={`rounded-xl border p-3 text-left transition-all cursor-pointer flex flex-col justify-between gap-1.5 ${
                     submissionType === 'photo'
-                      ? 'bg-white text-indigo-800 shadow-xs'
-                      : 'text-slate-600 hover:text-slate-900'
+                      ? 'border-emerald-500 bg-emerald-50/65 ring-2 ring-emerald-500/20 shadow-2xs'
+                      : 'border-emerald-200/90 bg-emerald-50/30 hover:border-emerald-400 hover:bg-emerald-50/50'
                   }`}
                 >
-                  <Camera className="h-3.5 w-3.5" aria-hidden="true" />
-                  Upload Paper Photo (Exercise Book)
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <span
+                      className={`inline-flex items-center gap-1.5 text-xs sm:text-sm font-bold ${
+                        submissionType === 'photo' ? 'text-emerald-950' : 'text-slate-900'
+                      }`}
+                    >
+                      <Camera className="h-4 w-4 text-emerald-700 shrink-0" aria-hidden="true" />
+                      <span>Upload Paper Photo (Exercise Book)</span>
+                    </span>
+                    <span className="inline-flex items-center rounded-md border border-emerald-300 bg-emerald-100 px-2 py-0.5 text-[10px] font-bold text-emerald-900 whitespace-nowrap">
+                      Recommended for Real Exam Practice
+                    </span>
+                  </div>
+                  <p className="text-[11px] text-emerald-900/90 leading-snug">
+                    Writing with pencil and paper builds real dictation memory—just snap a photo when you finish!
+                  </p>
                 </button>
               </div>
-
-              {submissionType === 'typed' && (
-                <div className="flex items-center gap-2 text-xs text-slate-500">
-                  <span className="hidden sm:inline">Spellcheck is off just like real dictation</span>
-                  <span className="hidden sm:inline text-slate-300" aria-hidden="true">·</span>
-                  <span className="font-semibold tabular-nums text-slate-700">
-                    {currentTypedWords} {currentTypedWords === 1 ? 'word' : 'words'}
-                  </span>
-                </div>
-              )}
             </div>
 
             {/* Option 1: Type on Screen */}

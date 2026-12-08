@@ -2,10 +2,12 @@ import type { DictationMode } from '../types/dictation';
 import type { Level } from '../types/readAloud';
 
 export const SAVED_DICTATIONS_KEY = 'speakquest_saved_dictations_v1';
+export const SAVED_READ_ALOUDS_KEY = 'speakquest_saved_read_alouds_v1';
 export const ATTEMPT_HISTORY_KEY = 'speakquest_attempt_history_v1';
 export const GAMIFICATION_STORAGE_KEY = 'speakquest_gamification_v1';
 
 const MAX_SAVED_DICTATIONS = 20;
+const MAX_SAVED_READ_ALOUDS = 20;
 const MAX_ATTEMPT_HISTORY = 40;
 const UNSAFE_OBJECT_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
 
@@ -20,6 +22,17 @@ export interface SavedDictation {
   attemptCount: number;
   lastAccuracy?: number;
   bestAccuracy?: number;
+}
+
+export interface SavedReadAloud {
+  id: string;
+  level: Level;
+  title: string;
+  text: string;
+  createdAt: string;
+  updatedAt: string;
+  attemptCount: number;
+  lastScore?: number;
 }
 
 export interface PracticeAttempt {
@@ -39,6 +52,13 @@ export interface UpsertSavedDictationInput {
   title: string;
   level: Level;
   mode: DictationMode;
+  text: string;
+}
+
+export interface UpsertSavedReadAloudInput {
+  id?: string;
+  level: Level;
+  title: string;
   text: string;
 }
 
@@ -416,6 +436,171 @@ export function recordDictationResultOnSaved(
 
   const next = [updated, ...current.filter((_, idx) => idx !== matchIdx)];
   return saveSavedDictations(next);
+}
+
+export function sanitizeSavedReadAlouds(raw: unknown): SavedReadAloud[] {
+  if (!Array.isArray(raw)) return [];
+  const nowIso = new Date().toISOString();
+  const seenIds = new Set<string>();
+  const clean: SavedReadAloud[] = [];
+
+  for (const item of raw) {
+    if (!isPlainRecord(item)) continue;
+
+    const rawId = typeof item.id === 'string' ? item.id.trim() : '';
+    if (!rawId || UNSAFE_OBJECT_KEYS.has(rawId) || seenIds.has(rawId)) continue;
+
+    const level = toSafeLevel(item.level);
+    const rawText = typeof item.text === 'string' ? item.text.trim().slice(0, 1500) : '';
+    if (!level || !rawText) continue;
+
+    const title =
+      typeof item.title === 'string' && item.title.trim()
+        ? item.title.trim().slice(0, 80)
+        : `${level} Custom Passage`;
+
+    const createdAt = toSafeIsoDate(item.createdAt, nowIso);
+    const updatedAt = toSafeIsoDate(item.updatedAt, createdAt);
+    const attemptCount =
+      typeof item.attemptCount === 'number' && Number.isFinite(item.attemptCount)
+        ? Math.max(0, Math.floor(item.attemptCount))
+        : 0;
+    const lastScore =
+      typeof item.lastScore === 'number' && Number.isFinite(item.lastScore)
+        ? toSafeScoreOutOf10(item.lastScore)
+        : undefined;
+
+    seenIds.add(rawId);
+    const entry: SavedReadAloud = {
+      id: rawId,
+      level,
+      title,
+      text: rawText,
+      createdAt,
+      updatedAt,
+      attemptCount,
+    };
+    if (lastScore !== undefined) {
+      entry.lastScore = lastScore;
+    }
+
+    clean.push(entry);
+  }
+
+  clean.sort((a, b) => Date.parse(b.updatedAt) - Date.parse(a.updatedAt));
+  return clean.slice(0, MAX_SAVED_READ_ALOUDS);
+}
+
+export function loadSavedReadAlouds(): SavedReadAloud[] {
+  if (typeof window === 'undefined') return [];
+  try {
+    const raw = window.localStorage.getItem(SAVED_READ_ALOUDS_KEY);
+    if (!raw) return [];
+    const parsed: unknown = JSON.parse(raw);
+    return sanitizeSavedReadAlouds(parsed);
+  } catch {
+    return [];
+  }
+}
+
+export function saveSavedReadAlouds(items: SavedReadAloud[]): SavedReadAloud[] {
+  const sanitized = sanitizeSavedReadAlouds(items);
+  if (typeof window === 'undefined') return sanitized;
+  try {
+    window.localStorage.setItem(SAVED_READ_ALOUDS_KEY, JSON.stringify(sanitized));
+  } catch {
+    // Ignore storage quota or private-browsing errors
+  }
+  return sanitized;
+}
+
+export function upsertSavedReadAloud(input: UpsertSavedReadAloudInput): SavedReadAloud[] {
+  const trimmedText = input.text.trim().slice(0, 1500);
+  if (!trimmedText) {
+    return loadSavedReadAlouds();
+  }
+
+  const title = (input.title.trim() || `${input.level} Custom Passage`).slice(0, 80);
+  const nowIso = new Date().toISOString();
+  const current = loadSavedReadAlouds();
+  const targetTitleKey = normalizeTitleKey(title);
+
+  const matchIdx = current.findIndex((item) => {
+    if (input.id && item.id === input.id) return true;
+    return item.level === input.level && normalizeTitleKey(item.title) === targetTitleKey;
+  });
+
+  let updatedList: SavedReadAloud[];
+  if (matchIdx >= 0) {
+    const existing = current[matchIdx];
+    const updatedItem: SavedReadAloud = {
+      ...existing,
+      level: input.level,
+      title,
+      text: trimmedText,
+      updatedAt: nowIso,
+    };
+    updatedList = [
+      updatedItem,
+      ...current.filter((_, idx) => idx !== matchIdx),
+    ];
+  } else {
+    const newId =
+      input.id && !UNSAFE_OBJECT_KEYS.has(input.id)
+        ? input.id
+        : createUniqueId('ra');
+    const newItem: SavedReadAloud = {
+      id: newId,
+      level: input.level,
+      title,
+      text: trimmedText,
+      createdAt: nowIso,
+      updatedAt: nowIso,
+      attemptCount: 0,
+    };
+    updatedList = [newItem, ...current];
+  }
+
+  return saveSavedReadAlouds(updatedList.slice(0, MAX_SAVED_READ_ALOUDS));
+}
+
+export function deleteSavedReadAloud(id: string): SavedReadAloud[] {
+  const current = loadSavedReadAlouds();
+  const next = current.filter((item) => item.id !== id);
+  return saveSavedReadAlouds(next);
+}
+
+export function recordReadAloudResultOnSaved(
+  idOrMatch: string | { id?: string; level: Level; title: string },
+  scoreOutOf10: number,
+): SavedReadAloud[] {
+  const current = loadSavedReadAlouds();
+  const safeScore = toSafeScoreOutOf10(scoreOutOf10);
+  const nowIso = new Date().toISOString();
+
+  const matchIdx = current.findIndex((item) => {
+    if (typeof idOrMatch === 'string') {
+      return item.id === idOrMatch;
+    }
+    if (idOrMatch.id && item.id === idOrMatch.id) return true;
+    return (
+      item.level === idOrMatch.level &&
+      normalizeTitleKey(item.title) === normalizeTitleKey(idOrMatch.title)
+    );
+  });
+
+  if (matchIdx < 0) return current;
+
+  const target = current[matchIdx];
+  const updated: SavedReadAloud = {
+    ...target,
+    updatedAt: nowIso,
+    attemptCount: target.attemptCount + 1,
+    lastScore: safeScore,
+  };
+
+  const next = [updated, ...current.filter((_, idx) => idx !== matchIdx)];
+  return saveSavedReadAlouds(next);
 }
 
 export function loadAttemptHistory(): PracticeAttempt[] {
@@ -859,6 +1044,7 @@ export function clearStudentProgressStorage(): void {
   if (typeof window === 'undefined') return;
   try {
     window.localStorage.removeItem(SAVED_DICTATIONS_KEY);
+    window.localStorage.removeItem(SAVED_READ_ALOUDS_KEY);
     window.localStorage.removeItem(ATTEMPT_HISTORY_KEY);
     window.localStorage.removeItem(GAMIFICATION_STORAGE_KEY);
   } catch {

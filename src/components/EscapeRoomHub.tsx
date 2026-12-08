@@ -5,7 +5,6 @@ import {
   Coffee,
   Compass,
   Cpu,
-  Download,
   GraduationCap,
   Heart,
   HeartHandshake,
@@ -17,7 +16,6 @@ import {
   Sparkles,
   Sun,
   TrainFront,
-  Trash2,
   Trees,
   Umbrella,
   Unlock,
@@ -32,8 +30,6 @@ interface EscapeRoomHubProps {
   selectedLevel: Level;
   progressMap: EscapeRoomProgressMap;
   onEnterRoom: (room: EscapeRoom) => void;
-  onOpenPrivacyBackup: () => void;
-  onRequestResetData: () => void;
   onStartPractice?: () => void;
   onSelectLevel?: (level: Level) => void;
 }
@@ -157,8 +153,6 @@ export function EscapeRoomHub({
   selectedLevel,
   progressMap,
   onEnterRoom,
-  onOpenPrivacyBackup,
-  onRequestResetData,
   onStartPractice,
   onSelectLevel,
 }: EscapeRoomHubProps) {
@@ -189,26 +183,6 @@ export function EscapeRoomHub({
           </div>
 
           <div className="flex flex-wrap items-center gap-3 shrink-0">
-            <div className="flex flex-col items-stretch gap-2">
-              <button
-                type="button"
-                onClick={onOpenPrivacyBackup}
-                className="inline-flex items-center justify-center gap-1.5 rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-100 hover:text-slate-900 whitespace-nowrap cursor-pointer"
-              >
-                <Download className="h-3.5 w-3.5 text-sky-600" aria-hidden="true" />
-                <span>Save / Restore Progress</span>
-              </button>
-
-              <button
-                type="button"
-                onClick={onRequestResetData}
-                className="inline-flex items-center justify-center gap-1.5 rounded-xl border border-rose-200 bg-white px-3.5 py-2 text-xs font-semibold text-rose-700 transition-colors hover:bg-rose-50 hover:border-rose-300 whitespace-nowrap cursor-pointer"
-              >
-                <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
-                <span>Reset All Data</span>
-              </button>
-            </div>
-
             <div className="rounded-xl border border-emerald-200 bg-emerald-50/70 px-4 py-2.5 text-right shrink-0">
               <p className="text-[11px] font-semibold uppercase tracking-wide text-emerald-700">
                 {selectedLevel} Progress

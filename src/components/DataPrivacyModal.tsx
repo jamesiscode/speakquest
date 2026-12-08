@@ -21,6 +21,7 @@ import {
 import type {
   PracticeAttempt,
   SavedDictation,
+  SavedReadAloud,
   StudentGamificationState,
 } from '../utils/studentProgress';
 
@@ -31,6 +32,7 @@ interface DataPrivacyModalProps {
   selectedVoiceId: string;
   escapeProgress: EscapeRoomProgressMap;
   savedDictations: SavedDictation[];
+  savedReadAlouds: SavedReadAloud[];
   attemptHistory: PracticeAttempt[];
   gamification: StudentGamificationState;
   onImportBackup: (data: {
@@ -38,6 +40,7 @@ interface DataPrivacyModalProps {
     selectedVoiceId: string | null;
     escapeProgress: EscapeRoomProgressMap;
     savedDictations?: SavedDictation[];
+    savedReadAlouds?: SavedReadAloud[];
     attemptHistory?: PracticeAttempt[];
     gamification?: StudentGamificationState;
   }) => void;
@@ -51,6 +54,7 @@ export function DataPrivacyModal({
   selectedVoiceId,
   escapeProgress,
   savedDictations,
+  savedReadAlouds,
   attemptHistory,
   gamification,
   onImportBackup,
@@ -101,13 +105,14 @@ export function DataPrivacyModal({
         selectedVoiceId,
         escapeProgress,
         savedDictations,
+        savedReadAlouds,
         attemptHistory,
         gamification,
       });
       const filename = downloadPortableBackup(backup);
       setStatusMessage({
         type: 'success',
-        text: `Downloaded "${filename}". Keep this file to restore your settings, saved lists, stars & badges, practice history, and Escape Room progress on any browser.`,
+        text: `Downloaded "${filename}". Keep this file to restore your settings, saved lists & custom passages, stars & badges, practice history, and Escape Room progress on any browser.`,
       });
     } catch {
       setStatusMessage({
@@ -130,6 +135,7 @@ export function DataPrivacyModal({
         selectedVoiceId: restored.selectedVoiceId,
         escapeProgress: restored.escapeProgress,
         savedDictations: restored.savedDictations,
+        savedReadAlouds: restored.savedReadAlouds,
         attemptHistory: restored.attemptHistory,
         gamification: restored.gamification,
       });
@@ -140,6 +146,10 @@ export function DataPrivacyModal({
         restored.savedDictations !== undefined
           ? `, ${restored.savedDictations.length} saved dictation list${restored.savedDictations.length === 1 ? '' : 's'}`
           : '';
+      const passagesPart =
+        restored.savedReadAlouds !== undefined
+          ? `, ${restored.savedReadAlouds.length} custom passage${restored.savedReadAlouds.length === 1 ? '' : 's'}`
+          : '';
       const historyPart =
         restored.attemptHistory !== undefined
           ? `, and ${restored.attemptHistory.length} practice record${restored.attemptHistory.length === 1 ? '' : 's'}`
@@ -147,7 +157,7 @@ export function DataPrivacyModal({
       setConfirmClear(false);
       setStatusMessage({
         type: 'success',
-        text: `Restored settings (${restored.selectedLevel}), ${restoredEscaped}/${ESCAPE_ROOMS.length} escaped rooms${listsPart}${historyPart} from your backup file.`,
+        text: `Restored settings (${restored.selectedLevel}), ${restoredEscaped}/${ESCAPE_ROOMS.length} escaped rooms${listsPart}${passagesPart}${historyPart} from your backup file.`,
       });
     } catch (err) {
       setStatusMessage({
@@ -242,6 +252,7 @@ export function DataPrivacyModal({
               <strong>{gamification.badges.length}</strong> Badges ·{' '}
               <strong>{escapedTotal}/{ESCAPE_ROOMS.length}</strong> Rooms Escaped ({startedTotal} started) ·{' '}
               <strong>{savedDictations.length}</strong> Saved Lists ·{' '}
+              <strong>{savedReadAlouds.length}</strong> Custom Passages ·{' '}
               <strong>{attemptHistory.length}</strong> Practice Records
             </p>
           </div>

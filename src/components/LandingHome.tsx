@@ -1,21 +1,29 @@
-import { useState } from 'react';
-import { ArrowRight, CheckCircle2, Download, LockOpen, ShieldCheck, Trash2 } from 'lucide-react';
+import { useMemo, useState } from 'react';
+import { ArrowRight, CheckCircle2, Download, LockOpen, ShieldCheck } from 'lucide-react';
+import { DICTATION_SAMPLES } from '../data/dictationSamples';
 import { ESCAPE_ROOMS } from '../data/escapeRooms';
-import { LEVEL_INFO } from '../data/passages';
+import { LEVEL_INFO, PASSAGES } from '../data/passages';
 import type { EscapeRoomProgressMap } from '../types/escapeRoom';
 import type { Level } from '../types/readAloud';
 import { getRoomProgress } from '../utils/escapeProgress';
+import type {
+  PracticeAttempt,
+  SavedDictation,
+  SavedReadAloud,
+} from '../utils/studentProgress';
 
 interface LandingHomeProps {
   selectedLevel: Level;
   onSelectLevel: (level: Level) => void;
   progressMap: EscapeRoomProgressMap;
+  attemptHistory: PracticeAttempt[];
+  savedDictations: SavedDictation[];
+  savedReadAlouds: SavedReadAloud[];
   onStartPractice: () => void;
   onStartEscapeRooms: () => void;
   onStartDictation: () => void;
   onOpenGuide: () => void;
   onOpenPrivacyBackup: () => void;
-  onRequestResetData: () => void;
 }
 
 type ActivityMode = 'dictation' | 'practice' | 'escape-rooms';
@@ -308,12 +316,14 @@ export function LandingHome({
   selectedLevel,
   onSelectLevel,
   progressMap,
+  attemptHistory,
+  savedDictations,
+  savedReadAlouds,
   onStartPractice,
   onStartEscapeRooms,
   onStartDictation,
   onOpenGuide,
   onOpenPrivacyBackup,
-  onRequestResetData,
 }: LandingHomeProps) {
   const [selectedMode, setSelectedMode] = useState<ActivityMode>('dictation');
 
@@ -321,6 +331,75 @@ export function LandingHome({
     const rooms = ESCAPE_ROOMS.filter((r) => r.level === level);
     return rooms.filter((room) => getRoomProgress(progressMap, room.id).escaped).length;
   };
+
+  const levelProgressSummary = useMemo(() => {
+    const normalizeTitle = (title: string) => title.trim().replace(/\s+/g, ' ').toLowerCase();
+
+    const completedDictationTitlesByLevel = new Map<Level, Set<string>>();
+    const completedReadAloudTitlesByLevel = new Map<Level, Set<string>>();
+    for (const attempt of attemptHistory) {
+      const normalized = normalizeTitle(attempt.title);
+      if (!normalized) continue;
+      if (attempt.activity === 'dictation') {
+        const set = completedDictationTitlesByLevel.get(attempt.level) ?? new Set<string>();
+        set.add(normalized);
+        completedDictationTitlesByLevel.set(attempt.level, set);
+      } else if (attempt.activity === 'read-aloud') {
+        const set = completedReadAloudTitlesByLevel.get(attempt.level) ?? new Set<string>();
+        set.add(normalized);
+        completedReadAloudTitlesByLevel.set(attempt.level, set);
+      }
+    }
+
+    const map = {} as Record<
+      Level,
+      {
+        escapeUnlocked: number;
+        dictationCompleted: number;
+        dictationTotal: number;
+        readAloudCompleted: number;
+        readAloudTotal: number;
+      }
+    >;
+
+    const levels: Level[] = ['P1', 'P2', 'P3', 'P4', 'P5', 'P6'];
+    for (const level of levels) {
+      const escapeRooms = ESCAPE_ROOMS.filter((r) => r.level === level);
+      const escapeUnlocked = escapeRooms.filter(
+        (room) => getRoomProgress(progressMap, room.id).escaped,
+      ).length;
+
+      const builtInDictations = DICTATION_SAMPLES.filter((s) => s.level === level);
+      const savedLevelDictations = savedDictations.filter((d) => d.level === level);
+      const completedDictTitles = completedDictationTitlesByLevel.get(level) ?? new Set<string>();
+      const builtInDictCompleted = builtInDictations.filter((s) =>
+        completedDictTitles.has(normalizeTitle(s.title)),
+      ).length;
+      const savedDictCompleted = savedLevelDictations.filter(
+        (d) => (d.attemptCount ?? 0) > 0,
+      ).length;
+
+      const builtInPassages = PASSAGES.filter((p) => p.level === level);
+      const savedLevelPassages = savedReadAlouds.filter((p) => p.level === level);
+      const completedRaTitles = completedReadAloudTitlesByLevel.get(level) ?? new Set<string>();
+      const builtInRaCompleted = builtInPassages.filter((p) =>
+        completedRaTitles.has(normalizeTitle(p.title)),
+      ).length;
+      const savedRaCompleted = savedLevelPassages.filter(
+        (p) => (p.attemptCount ?? 0) > 0,
+      ).length;
+
+      map[level] = {
+        escapeUnlocked,
+        dictationCompleted: builtInDictCompleted + savedDictCompleted,
+        dictationTotal: builtInDictations.length + savedLevelDictations.length,
+        readAloudCompleted: builtInRaCompleted + savedRaCompleted,
+        readAloudTotal: builtInPassages.length + savedLevelPassages.length,
+      };
+    }
+
+    return map;
+  }, [attemptHistory, progressMap, savedDictations, savedReadAlouds]);
 
   const selectedLevelHasRooms = ESCAPE_ROOMS.some((r) => r.level === selectedLevel);
   const selectedLevelEscaped = getEscapedRoomsForLevel(selectedLevel);
@@ -338,7 +417,7 @@ export function LandingHome({
         }
       : selectedMode === 'practice'
         ? {
-            modeLabel: 'Oral Exam: Read Aloud Studio',
+            modeLabel: 'Read Aloud Studio — Reading & Speaking Practice',
             buttonLabel: `Start ${selectedLevel} Read Aloud`,
             buttonClass: 'bg-sky-600 hover:bg-sky-700 focus-visible:outline-sky-600',
             barClass: 'border-sky-200 bg-sky-50/60',
@@ -356,7 +435,7 @@ export function LandingHome({
 
   const renderLevelCard = (card: LevelCardConfig) => {
     const isSelected = selectedLevel === card.level;
-    const escapedCount = getEscapedRoomsForLevel(card.level);
+    const summary = levelProgressSummary[card.level];
 
     return (
       <button
@@ -387,10 +466,22 @@ export function LandingHome({
           {card.title}
         </span>
 
-        {selectedMode === 'escape-rooms' && (
+        {selectedMode === 'escape-rooms' ? (
           <span className="inline-flex max-w-full items-center gap-1 text-[11px] font-semibold text-amber-700 tabular-nums pt-0.5">
             <LockOpen className="h-3 w-3 text-amber-600 shrink-0" aria-hidden="true" />
-            <span className="truncate">{escapedCount}/3 Escaped</span>
+            <span className="truncate">Unlocked {summary.escapeUnlocked}/3</span>
+          </span>
+        ) : selectedMode === 'dictation' ? (
+          <span className="inline-flex max-w-full items-center gap-1 text-[11px] font-semibold text-teal-700 tabular-nums pt-0.5">
+            <span className="truncate">
+              Completed {summary.dictationCompleted}/{summary.dictationTotal}
+            </span>
+          </span>
+        ) : (
+          <span className="inline-flex max-w-full items-center gap-1 text-[11px] font-semibold text-sky-700 tabular-nums pt-0.5">
+            <span className="truncate">
+              Completed {summary.readAloudCompleted}/{summary.readAloudTotal}
+            </span>
           </span>
         )}
       </button>
@@ -544,13 +635,13 @@ export function LandingHome({
             <div className="flex flex-col-reverse xl:flex-row xl:items-center xl:justify-between gap-3">
               <div className="space-y-1.5">
                 <span className="inline-flex items-center gap-1 rounded-md border border-sky-200 bg-sky-50 px-2.5 py-0.5 text-[11px] font-bold text-sky-800">
-                  🎤 Speaking Exam
+                  🎙️ Reading &amp; Speaking Practice
                 </span>
                 <h3 className="font-display text-xl font-bold text-slate-900 leading-snug">
-                  Oral Exam: Read Aloud Studio
+                  Read Aloud Studio
                 </h3>
                 <p className="text-sm leading-relaxed text-slate-600">
-                  For oral reading aloud pronunciation, <code className="font-mono text-xs text-sky-800">-ed/-s</code> endings &amp; punctuation pauses.
+                  Read stories, speeches, oral passages, or your own writing aloud with instant pronunciation and pacing feedback.
                 </p>
               </div>
               <div className="self-start xl:self-center transition-transform duration-200 group-hover:scale-105">
@@ -560,7 +651,7 @@ export function LandingHome({
 
             <div className="flex flex-wrap items-center justify-between gap-3 border-t border-sky-200/60 pt-3">
               <span className="text-xs font-medium text-slate-500">
-                2 HK passages · Word highlights
+                3 HK passages · Custom text
               </span>
               <span
                 className={`inline-flex items-center gap-1.5 text-xs font-bold whitespace-nowrap shrink-0 ${
@@ -632,7 +723,7 @@ export function LandingHome({
           </div>
         </div>
 
-        <div className="flex flex-col items-stretch sm:items-end gap-2 shrink-0 self-start sm:self-center">
+        <div className="flex items-center shrink-0 self-start sm:self-center">
           <button
             type="button"
             onClick={onOpenPrivacyBackup}
@@ -640,15 +731,6 @@ export function LandingHome({
           >
             <Download className="h-3.5 w-3.5" aria-hidden="true" />
             <span>Save / Restore Progress</span>
-          </button>
-
-          <button
-            type="button"
-            onClick={onRequestResetData}
-            className="inline-flex items-center justify-center gap-1.5 rounded-xl border border-rose-200 bg-white px-4 py-2 text-xs font-semibold text-rose-700 transition-colors hover:bg-rose-50 hover:border-rose-300 whitespace-nowrap cursor-pointer"
-          >
-            <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
-            <span>Reset All Data</span>
           </button>
         </div>
       </section>

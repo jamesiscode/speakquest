@@ -13,11 +13,14 @@ import {
   loadAttemptHistory,
   loadGamificationState,
   loadSavedDictations,
+  loadSavedReadAlouds,
   sanitizeAttemptHistory,
   sanitizeGamificationState,
   sanitizeSavedDictations,
+  sanitizeSavedReadAlouds,
   type PracticeAttempt,
   type SavedDictation,
+  type SavedReadAloud,
   type StudentGamificationState,
 } from './studentProgress';
 
@@ -40,6 +43,7 @@ export interface HarbourReadPortableBackup {
   };
   escapeProgress: EscapeRoomProgressMap;
   savedDictations?: SavedDictation[];
+  savedReadAlouds?: SavedReadAloud[];
   attemptHistory?: PracticeAttempt[];
   gamification?: StudentGamificationState;
 }
@@ -336,6 +340,7 @@ export function buildPortableBackup(params: {
   selectedVoiceId: string;
   escapeProgress: EscapeRoomProgressMap;
   savedDictations?: SavedDictation[];
+  savedReadAlouds?: SavedReadAloud[];
   attemptHistory?: PracticeAttempt[];
   gamification?: StudentGamificationState;
 }): HarbourReadPortableBackup {
@@ -349,6 +354,9 @@ export function buildPortableBackup(params: {
   }
   const savedDictations = sanitizeSavedDictations(
     params.savedDictations ?? loadSavedDictations(),
+  );
+  const savedReadAlouds = sanitizeSavedReadAlouds(
+    params.savedReadAlouds ?? loadSavedReadAlouds(),
   );
   const attemptHistory = sanitizeAttemptHistory(
     params.attemptHistory ?? loadAttemptHistory(),
@@ -367,6 +375,7 @@ export function buildPortableBackup(params: {
     },
     escapeProgress: cleanProgress,
     savedDictations,
+    savedReadAlouds,
     attemptHistory,
     gamification,
   };
@@ -393,6 +402,7 @@ export function parsePortableBackupFile(rawText: string): {
   selectedVoiceId: string | null;
   escapeProgress: EscapeRoomProgressMap;
   savedDictations?: SavedDictation[];
+  savedReadAlouds?: SavedReadAloud[];
   attemptHistory?: PracticeAttempt[];
   gamification?: StudentGamificationState;
   exportedAt: string | null;
@@ -438,6 +448,10 @@ export function parsePortableBackupFile(rawText: string): {
     rec.savedDictations !== undefined
       ? sanitizeSavedDictations(rec.savedDictations)
       : undefined;
+  const savedReadAlouds =
+    rec.savedReadAlouds !== undefined
+      ? sanitizeSavedReadAlouds(rec.savedReadAlouds)
+      : undefined;
   const attemptHistory =
     rec.attemptHistory !== undefined
       ? sanitizeAttemptHistory(rec.attemptHistory)
@@ -453,6 +467,7 @@ export function parsePortableBackupFile(rawText: string): {
     selectedVoiceId,
     escapeProgress,
     savedDictations,
+    savedReadAlouds,
     attemptHistory,
     gamification,
     exportedAt,
