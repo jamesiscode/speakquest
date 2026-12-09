@@ -1,21 +1,37 @@
 import { type ReactNode, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertCircle,
+  ArrowLeft,
+  ArrowLeftRight,
   BookOpen,
   CheckCircle2,
+  ChevronDown,
+  ChevronUp,
   Clock,
   Loader2,
+  MessageSquare,
+  Mic,
   Pause,
   Play,
   RotateCcw,
   Send,
   SkipForward,
+  Sparkles,
   Square,
+  Users,
+  Volume2,
 } from 'lucide-react';
+import {
+  getDialoguesForLevel,
+  type DialogueSpeaker,
+  type DialogueTurn,
+  type PartnerDialogue,
+} from '../data/dialogues';
 import { countPunctuation, countWords } from '../data/passages';
+import { getTongueTwistersForLevel, type TongueTwister } from '../data/tongueTwisters';
 import type { EvaluationResult, Passage, PracticePhase, VoiceOption } from '../types/readAloud';
 import { apiFetch } from '../utils/accessCode';
-import { stopSpeaking } from '../utils/speech';
+import { registerAudioStopper, speakWithAiTts, stopSpeaking } from '../utils/speech';
 import { LiveSoundBar } from './LiveSoundBar';
 import { ModelReadingPlayer } from './ModelReadingPlayer';
 import { ResultsView } from './ResultsView';
@@ -348,6 +364,20 @@ export function ReadAloudStudio({
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [errorDetails, setErrorDetails] = useState<string | null>(null);
 
+  const [studioTab, setStudioTab] = useState<'passages' | 'dialogues'>('passages');
+  const [twistersOpen, setTwistersOpen] = useState<boolean>(() => !collapseResultsByDefault);
+  const [activeTwister, setActiveTwister] = useState<TongueTwister | null>(null);
+  const [loadingTwisterKey, setLoadingTwisterKey] = useState<string | null>(null);
+  const [playingTwisterKey, setPlayingTwisterKey] = useState<string | null>(null);
+
+  const [selectedDialogueId, setSelectedDialogueId] = useState<string>(
+    () => getDialoguesForLevel(passage.level)[0]?.id ?? 'dlg-p3-1',
+  );
+  const [dialogueUserRole, setDialogueUserRole] = useState<DialogueSpeaker>('B');
+  const [dialogueLoadingTurnId, setDialogueLoadingTurnId] = useState<string | null>(null);
+  const [dialoguePlayingTurnId, setDialoguePlayingTurnId] = useState<string | null>(null);
+  const [isPlayingFullConversation, setIsPlayingFullConversation] = useState<boolean>(false);
+
   const mediaRecorderRef = useRef<MediaRecorder | null>(null);
   const audioChunksRef = useRef<Blob[]>([]);
   const streamRef = useRef<MediaStream | null>(null);
@@ -355,9 +385,79 @@ export function ReadAloudStudio({
   const recordingEpochRef = useRef<number>(0);
   const gradingControllerRef = useRef<AbortController | null>(null);
   const mountedRef = useRef<boolean>(true);
+  const twisterPlaybackIdRef = useRef<number>(0);
+  const dialoguePlayRunIdRef = useRef<number>(0);
+  const pendingDialogueTurnResolveRef = useRef<(() => void) | null>(null);
+  const suppressNextStopResetRef = useRef<boolean>(false);
+  const autoSubmitOnStopRef = useRef<boolean>(false);
+  const prevPassageLevelRef = useRef(passage.level);
+  const prevPassageIdRef = useRef(passage.id);
+  const prevResetSignalRef = useRef(resetSignal);
 
-  const wordCount = useMemo(() => countWords(passage.text), [passage.text]);
-  const punctCounts = useMemo(() => countPunctuation(passage.text), [passage.text]);
+  const levelTwisters = useMemo(() => getTongueTwistersForLevel(passage.level), [passage.level]);
+  const levelDialogues = useMemo(() => getDialoguesForLevel(passage.level), [passage.level]);
+  const activeDialogue: PartnerDialogue | null = useMemo(
+    () => levelDialogues.find((d) => d.id === selectedDialogueId) ?? levelDialogues[0] ?? null,
+    [levelDialogues, selectedDialogueId],
+  );
+  const dialogueUserTurns = useMemo(
+    () => (activeDialogue ? activeDialogue.turns.filter((t) => t.speaker === dialogueUserRole) : []),
+    [activeDialogue, dialogueUserRole],
+  );
+  const dialogueUserExpectedText = useMemo(
+    () => dialogueUserTurns.map((t) => t.text).join(' '),
+    [dialogueUserTurns],
+  );
+  const dialogueUserRoleLabel = activeDialogue
+    ? dialogueUserRole === 'A'
+      ? activeDialogue.roleA
+      : activeDialogue.roleB
+    : 'You';
+  const dialoguePartnerRoleLabel = activeDialogue
+    ? dialogueUserRole === 'A'
+      ? activeDialogue.roleB
+      : activeDialogue.roleA
+    : 'Partner';
+
+  const effectivePassage: Passage = useMemo(() => {
+    if (studioTab === 'dialogues' && activeDialogue) {
+      return {
+        id: `${activeDialogue.id}-${dialogueUserRole}`,
+        level: activeDialogue.level,
+        number: activeDialogue.number,
+        title: `${activeDialogue.title} (${dialogueUserRoleLabel})`,
+        topic: `Partner Dialogue · ${activeDialogue.setting}`,
+        text: dialogueUserExpectedText,
+        focusSkill: activeDialogue.focusSkill,
+      };
+    }
+    if (!activeTwister) return passage;
+    return {
+      id: activeTwister.id,
+      level: activeTwister.level,
+      number: 0,
+      title: `Warm-Up: ${activeTwister.title}`,
+      topic: activeTwister.focusTag,
+      text: activeTwister.text,
+      focusSkill: activeTwister.tip,
+    };
+  }, [
+    activeDialogue,
+    activeTwister,
+    dialogueUserExpectedText,
+    dialogueUserRole,
+    dialogueUserRoleLabel,
+    passage,
+    studioTab,
+  ]);
+
+  const effectivePassageRef = useRef<Passage>(effectivePassage);
+  effectivePassageRef.current = effectivePassage;
+  const shouldReportCompletionRef = useRef<boolean>(studioTab === 'passages' && !activeTwister);
+  shouldReportCompletionRef.current = studioTab === 'passages' && !activeTwister;
+
+  const wordCount = useMemo(() => countWords(effectivePassage.text), [effectivePassage.text]);
+  const punctCounts = useMemo(() => countPunctuation(effectivePassage.text), [effectivePassage.text]);
 
   useEffect(() => {
     onPhaseChange?.(phase);
@@ -397,6 +497,7 @@ export function ReadAloudStudio({
 
   const resetSession = useCallback(
     (nextPhase: PracticePhase = 'idle', customPrepSeconds?: number) => {
+      autoSubmitOnStopRef.current = false;
       stopSpeaking();
       recordingEpochRef.current += 1;
       if (gradingControllerRef.current) {
@@ -426,11 +527,55 @@ export function ReadAloudStudio({
     [clearRecordingUrl, prepDuration, stopActiveRecorderSafely, stopMediaTracks],
   );
 
-  // Reset cleanly when passage or external reset signal changes
+  // Reset cleanly when passage, level, or external reset signal changes
   useEffect(() => {
-    resetSession('idle');
+    const levelChanged = passage.level !== prevPassageLevelRef.current;
+    const passageChanged = passage.id !== prevPassageIdRef.current;
+    const resetChanged = resetSignal !== prevResetSignalRef.current;
+
+    prevPassageLevelRef.current = passage.level;
+    prevPassageIdRef.current = passage.id;
+    prevResetSignalRef.current = resetSignal;
+
+    if (levelChanged) {
+      const firstDlg = getDialoguesForLevel(passage.level)[0];
+      if (firstDlg) {
+        setSelectedDialogueId(firstDlg.id);
+      }
+      setActiveTwister(null);
+      resetSession('idle');
+    } else if (passageChanged) {
+      setStudioTab('passages');
+      setActiveTwister(null);
+      resetSession('idle');
+    } else if (resetChanged) {
+      setActiveTwister(null);
+      resetSession('idle');
+    }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [passage.id, resetSignal]);
+  }, [passage.id, passage.level, resetSignal]);
+
+  useEffect(() => {
+    const unregister = registerAudioStopper(() => {
+      if (suppressNextStopResetRef.current) {
+        suppressNextStopResetRef.current = false;
+        return;
+      }
+      twisterPlaybackIdRef.current += 1;
+      dialoguePlayRunIdRef.current += 1;
+      setLoadingTwisterKey(null);
+      setPlayingTwisterKey(null);
+      setDialogueLoadingTurnId(null);
+      setDialoguePlayingTurnId(null);
+      setIsPlayingFullConversation(false);
+      if (pendingDialogueTurnResolveRef.current) {
+        const resolve = pendingDialogueTurnResolveRef.current;
+        pendingDialogueTurnResolveRef.current = null;
+        resolve();
+      }
+    });
+    return unregister;
+  }, []);
 
   useEffect(() => {
     mountedRef.current = true;
@@ -526,6 +671,246 @@ export function ReadAloudStudio({
     setPhase('preparing');
   };
 
+  const handlePlayTwister = useCallback(
+    (twister: TongueTwister, pace: 'slow' | 'normal') => {
+      if (!twister.text.trim()) return;
+      const key = `${twister.id}:${pace}`;
+      if (playingTwisterKey === key || loadingTwisterKey === key) {
+        stopSpeaking();
+        setLoadingTwisterKey(null);
+        setPlayingTwisterKey(null);
+        return;
+      }
+
+      stopSpeaking();
+      const playbackId = ++twisterPlaybackIdRef.current;
+      const voice = voices.find((v) => v.id === selectedVoiceId) ?? voices[0];
+
+      setLoadingTwisterKey(null);
+      setPlayingTwisterKey(null);
+      suppressNextStopResetRef.current = true;
+
+      void speakWithAiTts(twister.text, {
+        voiceId: voice?.id ?? selectedVoiceId,
+        voiceKind: voice?.voiceKind ?? 'prebuilt',
+        pace,
+        onLoading: () => {
+          if (mountedRef.current && playbackId === twisterPlaybackIdRef.current) {
+            setLoadingTwisterKey(key);
+          }
+        },
+        onStart: () => {
+          if (mountedRef.current && playbackId === twisterPlaybackIdRef.current) {
+            setLoadingTwisterKey(null);
+            setPlayingTwisterKey(key);
+          }
+        },
+        onEnd: () => {
+          if (mountedRef.current && playbackId === twisterPlaybackIdRef.current) {
+            setLoadingTwisterKey(null);
+            setPlayingTwisterKey(null);
+          }
+        },
+        onError: () => {
+          if (mountedRef.current && playbackId === twisterPlaybackIdRef.current) {
+            setLoadingTwisterKey(null);
+            setPlayingTwisterKey(null);
+          }
+        },
+      });
+      suppressNextStopResetRef.current = false;
+    },
+    [loadingTwisterKey, playingTwisterKey, selectedVoiceId, voices],
+  );
+
+  const handlePracticeTwister = useCallback(
+    (twister: TongueTwister) => {
+      setActiveTwister(twister);
+      resetSession('ready', 0);
+    },
+    [resetSession],
+  );
+
+  const handleExitTwister = useCallback(() => {
+    setActiveTwister(null);
+    resetSession('idle');
+  }, [resetSession]);
+
+  const getVoiceForSpeaker = useCallback(
+    (speaker: DialogueSpeaker): VoiceOption => {
+      const primary = voices.find((v) => v.id === selectedVoiceId) ?? voices[0];
+      if (speaker === dialogueUserRole || voices.length <= 1) {
+        return primary;
+      }
+      const contrasting =
+        voices.find((v) => v.id !== primary.id && v.gender !== primary.gender) ??
+        voices.find((v) => v.id !== primary.id) ??
+        primary;
+      return contrasting;
+    },
+    [dialogueUserRole, selectedVoiceId, voices],
+  );
+
+  const handleHearPartnerTurn = useCallback(
+    (turn: DialogueTurn) => {
+      if (!turn.text.trim()) return;
+      if (
+        !isPlayingFullConversation &&
+        (dialoguePlayingTurnId === turn.id || dialogueLoadingTurnId === turn.id)
+      ) {
+        stopSpeaking();
+        return;
+      }
+
+      stopSpeaking();
+      const runId = ++dialoguePlayRunIdRef.current;
+      const voice = getVoiceForSpeaker(turn.speaker);
+
+      setIsPlayingFullConversation(false);
+      setDialogueLoadingTurnId(null);
+      setDialoguePlayingTurnId(null);
+      suppressNextStopResetRef.current = true;
+
+      void speakWithAiTts(turn.text, {
+        voiceId: voice?.id ?? selectedVoiceId,
+        voiceKind: voice?.voiceKind ?? 'prebuilt',
+        pace: 'normal',
+        onLoading: () => {
+          if (mountedRef.current && runId === dialoguePlayRunIdRef.current) {
+            setDialogueLoadingTurnId(turn.id);
+          }
+        },
+        onStart: () => {
+          if (mountedRef.current && runId === dialoguePlayRunIdRef.current) {
+            setDialogueLoadingTurnId(null);
+            setDialoguePlayingTurnId(turn.id);
+          }
+        },
+        onEnd: () => {
+          if (mountedRef.current && runId === dialoguePlayRunIdRef.current) {
+            setDialogueLoadingTurnId(null);
+            setDialoguePlayingTurnId(null);
+          }
+        },
+        onError: () => {
+          if (mountedRef.current && runId === dialoguePlayRunIdRef.current) {
+            setDialogueLoadingTurnId(null);
+            setDialoguePlayingTurnId(null);
+          }
+        },
+      });
+      suppressNextStopResetRef.current = false;
+    },
+    [
+      dialogueLoadingTurnId,
+      dialoguePlayingTurnId,
+      getVoiceForSpeaker,
+      isPlayingFullConversation,
+      selectedVoiceId,
+    ],
+  );
+
+  const handlePlayFullConversation = useCallback(async () => {
+    if (isPlayingFullConversation) {
+      stopSpeaking();
+      return;
+    }
+    if (!activeDialogue || activeDialogue.turns.length === 0) return;
+
+    stopSpeaking();
+    const runId = ++dialoguePlayRunIdRef.current;
+    setIsPlayingFullConversation(true);
+    setDialogueLoadingTurnId(null);
+    setDialoguePlayingTurnId(null);
+
+    try {
+      for (const turn of activeDialogue.turns) {
+        if (!mountedRef.current || runId !== dialoguePlayRunIdRef.current) break;
+        if (!turn.text.trim()) continue;
+
+        const voice = getVoiceForSpeaker(turn.speaker);
+        await new Promise<void>((resolve) => {
+          let settled = false;
+          const finish = () => {
+            if (settled) return;
+            settled = true;
+            if (pendingDialogueTurnResolveRef.current === finish) {
+              pendingDialogueTurnResolveRef.current = null;
+            }
+            resolve();
+          };
+          pendingDialogueTurnResolveRef.current = finish;
+          suppressNextStopResetRef.current = true;
+
+          void speakWithAiTts(turn.text, {
+            voiceId: voice?.id ?? selectedVoiceId,
+            voiceKind: voice?.voiceKind ?? 'prebuilt',
+            pace: 'normal',
+            onLoading: () => {
+              if (mountedRef.current && runId === dialoguePlayRunIdRef.current) {
+                setDialogueLoadingTurnId(turn.id);
+              }
+            },
+            onStart: () => {
+              if (mountedRef.current && runId === dialoguePlayRunIdRef.current) {
+                setDialogueLoadingTurnId(null);
+                setDialoguePlayingTurnId(turn.id);
+              }
+            },
+            onEnd: () => {
+              if (mountedRef.current && runId === dialoguePlayRunIdRef.current) {
+                setDialogueLoadingTurnId(null);
+                setDialoguePlayingTurnId(null);
+              }
+              finish();
+            },
+            onError: () => {
+              if (mountedRef.current && runId === dialoguePlayRunIdRef.current) {
+                setDialogueLoadingTurnId(null);
+                setDialoguePlayingTurnId(null);
+              }
+              finish();
+            },
+          });
+          suppressNextStopResetRef.current = false;
+        });
+      }
+    } finally {
+      if (mountedRef.current && runId === dialoguePlayRunIdRef.current) {
+        setIsPlayingFullConversation(false);
+        setDialogueLoadingTurnId(null);
+        setDialoguePlayingTurnId(null);
+      }
+    }
+  }, [activeDialogue, getVoiceForSpeaker, isPlayingFullConversation, selectedVoiceId]);
+
+  const handleSwitchStudioTab = useCallback(
+    (nextTab: 'passages' | 'dialogues') => {
+      if (nextTab === studioTab) return;
+      stopSpeaking();
+      setActiveTwister(null);
+      setStudioTab(nextTab);
+      resetSession('idle');
+    },
+    [resetSession, studioTab],
+  );
+
+  const handleSelectDialogue = useCallback(
+    (dialogueId: string) => {
+      if (dialogueId === selectedDialogueId && phase === 'idle') return;
+      stopSpeaking();
+      setSelectedDialogueId(dialogueId);
+      resetSession('idle');
+    },
+    [phase, resetSession, selectedDialogueId],
+  );
+
+  const handleSwapDialogueRoles = useCallback(() => {
+    stopSpeaking();
+    setDialogueUserRole((prev) => (prev === 'A' ? 'B' : 'A'));
+    resetSession('idle');
+  }, [resetSession]);
+
   const startRecording = async () => {
     setErrorMessage(null);
     setErrorDetails(null);
@@ -589,6 +974,9 @@ export function ReadAloudStudio({
           stream.getTracks().forEach((track) => track.stop());
           return;
         }
+        const shouldAutoSubmit = autoSubmitOnStopRef.current;
+        autoSubmitOnStopRef.current = false;
+
         const rawType = recorder.mimeType || preferredMimeType || 'audio/webm';
         const normalizedType = normalizeClientAudioMimeType(rawType);
         const blob = new Blob(audioChunksRef.current, { type: normalizedType });
@@ -598,7 +986,7 @@ export function ReadAloudStudio({
         if (blob.size < 200) {
           setErrorMessage('The recording was too short. Please speak clearly and try again.');
           setErrorDetails(`Recorded audio size was ${blob.size} bytes.`);
-          setPhase('ready');
+          setPhase(studioTab === 'dialogues' ? 'idle' : 'ready');
           return;
         }
 
@@ -607,7 +995,12 @@ export function ReadAloudStudio({
         setRecordedBlob(blob);
         setRecordedMimeType(normalizedType);
         setRecordedAudioUrl(url);
-        setPhase('review');
+
+        if (shouldAutoSubmit) {
+          void submitAudioForGrading(blob, normalizedType);
+        } else {
+          setPhase('review');
+        }
       };
 
       mediaRecorderRef.current = recorder;
@@ -630,9 +1023,11 @@ export function ReadAloudStudio({
     setPhase('ready');
   };
 
-  const handleSubmitForGrading = async () => {
-    if (!recordedBlob || recordedBlob.size === 0) {
-      setErrorMessage('Please record yourself reading the passage first.');
+  const submitAudioForGrading = async (blobOverride?: Blob, mimeOverride?: string) => {
+    const targetBlob = blobOverride ?? recordedBlob;
+    const targetMime = mimeOverride ?? recordedMimeType;
+    if (!targetBlob || targetBlob.size === 0) {
+      setErrorMessage('Please record your reading first.');
       setErrorDetails('Recorded audio blob is empty.');
       return;
     }
@@ -641,7 +1036,9 @@ export function ReadAloudStudio({
       gradingControllerRef.current.abort();
     }
 
-    const sizeKb = Math.max(1, Math.round(recordedBlob.size / 1024));
+    const passageSnapshot = effectivePassageRef.current;
+    const reportCompletion = shouldReportCompletionRef.current;
+    const sizeKb = Math.max(1, Math.round(targetBlob.size / 1024));
     const controller = new AbortController();
     gradingControllerRef.current = controller;
     let timedOut = false;
@@ -658,7 +1055,7 @@ export function ReadAloudStudio({
     setPhase('grading');
 
     try {
-      const rawBase64 = await blobToBase64(recordedBlob);
+      const rawBase64 = await blobToBase64(targetBlob);
       if (!mountedRef.current || controller.signal.aborted) return;
 
       const audioBase64 = rawBase64.replace(/^data:[^;]+;base64,/i, '').replace(/\s+/g, '');
@@ -667,7 +1064,7 @@ export function ReadAloudStudio({
       }
 
       const normalizedMimeType = normalizeClientAudioMimeType(
-        recordedMimeType || recordedBlob.type || 'audio/webm',
+        targetMime || targetBlob.type || 'audio/webm',
       );
 
       const healthRes = await fetch('/api/health', { signal: controller.signal, cache: 'no-store' });
@@ -705,9 +1102,9 @@ export function ReadAloudStudio({
         body: JSON.stringify({
           audioBase64,
           mimeType: normalizedMimeType,
-          targetText: passage.text,
-          level: passage.level,
-          passageTitle: passage.title,
+          targetText: passageSnapshot.text,
+          level: passageSnapshot.level,
+          passageTitle: passageSnapshot.title,
         }),
       });
       if (!mountedRef.current || controller.signal.aborted) return;
@@ -752,7 +1149,9 @@ export function ReadAloudStudio({
 
       setEvaluation(payload);
       setPhase('results');
-      onEvaluationComplete?.(payload);
+      if (reportCompletion) {
+        onEvaluationComplete?.(payload);
+      }
     } catch (err) {
       if (!mountedRef.current) return;
       if (controller.signal.aborted && !timedOut) return;
@@ -786,6 +1185,11 @@ export function ReadAloudStudio({
     }
   };
 
+  const handleStopAndCheckDialogue = () => {
+    autoSubmitOnStopRef.current = true;
+    stopRecording();
+  };
+
   const activePrepOptionLabel =
     PREP_OPTIONS.find((opt) => opt.seconds === prepDuration)?.label ?? `${prepDuration}s`;
   const prepPercent =
@@ -794,24 +1198,96 @@ export function ReadAloudStudio({
       : 100;
   const recordPercent = Math.min(100, Math.round((recordElapsed / MAX_RECORD_SECONDS) * 100));
 
+  const showStudioTabs = !asideTopContent;
+  const audioControlsLocked = phase === 'recording' || phase === 'grading';
+
   if (phase === 'results' && evaluation) {
-    const isFullAssessmentVisible = !collapseResultsByDefault || showFullAssessment;
+    const isDialogueResult = studioTab === 'dialogues' && Boolean(activeDialogue);
+    const isFullAssessmentVisible =
+      isDialogueResult || Boolean(activeTwister) || !collapseResultsByDefault || showFullAssessment;
+
     return (
       <div className="space-y-6">
-        {renderResultsTopBanner?.(evaluation, () => resetSession('preparing'), {
-          showFullAssessment,
-          toggleFullAssessment: () => setShowFullAssessment((prev) => !prev),
-        })}
+        {isDialogueResult && activeDialogue ? (
+          <div className="rounded-2xl border border-sky-200 bg-sky-50/70 px-5 py-4 flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between shadow-xs">
+            <div className="flex items-start gap-2.5">
+              <MessageSquare className="h-5 w-5 text-sky-600 shrink-0 mt-0.5" aria-hidden="true" />
+              <div>
+                <p className="text-sm font-bold text-slate-900">
+                  Partner Dialogue Check Complete: {activeDialogue.title} ({dialogueUserRoleLabel})
+                </p>
+                <p className="text-xs text-slate-600 mt-0.5">
+                  Scored on your {dialogueUserTurns.length} highlighted lines · Warm-up &amp; dialogue practice do not alter your passage completion count.
+                </p>
+              </div>
+            </div>
+            <div className="flex flex-wrap items-center gap-2 shrink-0">
+              <button
+                type="button"
+                onClick={() => resetSession('idle')}
+                className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3.5 py-2 text-xs font-semibold text-slate-700 transition-colors hover:bg-slate-50 whitespace-nowrap cursor-pointer"
+              >
+                <ArrowLeft className="h-3.5 w-3.5" aria-hidden="true" />
+                <span>Back to Dialogue Script</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => handleSwitchStudioTab('passages')}
+                className="inline-flex items-center gap-1.5 rounded-lg border border-sky-200 bg-white px-3.5 py-2 text-xs font-semibold text-sky-800 transition-colors hover:bg-sky-50 whitespace-nowrap cursor-pointer"
+              >
+                <BookOpen className="h-3.5 w-3.5" aria-hidden="true" />
+                <span>Passages &amp; Stories</span>
+              </button>
+            </div>
+          </div>
+        ) : activeTwister ? (
+          <div className="rounded-2xl border border-amber-200 bg-amber-50/70 px-5 py-4 flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between shadow-xs">
+            <div className="flex items-start gap-2.5">
+              <Sparkles className="h-5 w-5 text-amber-600 shrink-0 mt-0.5" aria-hidden="true" />
+              <div>
+                <p className="text-sm font-bold text-slate-900">
+                  Tongue Twister Warm-Up Complete: {activeTwister.title}
+                </p>
+                <p className="text-xs text-slate-600 mt-0.5">
+                  {activeTwister.focusTag} · Warm-up drills do not change your passage completion count.
+                </p>
+              </div>
+            </div>
+            <button
+              type="button"
+              onClick={handleExitTwister}
+              className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3.5 py-2 text-xs font-semibold text-slate-700 transition-colors hover:bg-slate-50 whitespace-nowrap shrink-0 cursor-pointer"
+            >
+              <ArrowLeft className="h-3.5 w-3.5" aria-hidden="true" />
+              <span>Back to Passage: {passage.title}</span>
+            </button>
+          </div>
+        ) : (
+          renderResultsTopBanner?.(evaluation, () => resetSession('preparing'), {
+            showFullAssessment,
+            toggleFullAssessment: () => setShowFullAssessment((prev) => !prev),
+          })
+        )}
         {isFullAssessmentVisible && (
           <ResultsView
-            passage={passage}
+            passage={effectivePassage}
             result={evaluation}
             recordedAudioUrl={recordedAudioUrl}
             voices={voices}
             selectedVoiceId={selectedVoiceId}
             onVoiceChange={onVoiceChange}
-            onRetrySamePassage={() => resetSession('preparing')}
-            onBackToSelection={() => resetSession('idle')}
+            onRetrySamePassage={() =>
+              isDialogueResult
+                ? void startRecording()
+                : resetSession(activeTwister ? 'ready' : 'preparing', activeTwister ? 0 : undefined)
+            }
+            onBackToSelection={
+              isDialogueResult
+                ? () => resetSession('idle')
+                : activeTwister
+                  ? handleExitTwister
+                  : () => resetSession('idle')
+            }
             streakDays={streakDays}
           />
         )}
@@ -820,15 +1296,691 @@ export function ReadAloudStudio({
   }
 
   return (
-    <div className="grid grid-cols-1 gap-6 lg:grid-cols-12 items-start">
+    <div className="space-y-5">
+      {/* Studio Mode Tabs: Passages & Stories vs Partner Dialogues */}
+      {showStudioTabs && (
+        <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-slate-200 bg-white px-4 py-3 shadow-xs">
+          <div
+            className="inline-flex items-center gap-1 rounded-xl bg-slate-100 p-1"
+            role="tablist"
+            aria-label="Read Aloud Studio Modes"
+          >
+            <button
+              type="button"
+              role="tab"
+              aria-selected={studioTab === 'passages'}
+              disabled={audioControlsLocked}
+              onClick={() => handleSwitchStudioTab('passages')}
+              className={`inline-flex items-center gap-1.5 rounded-lg px-3.5 py-2 text-xs sm:text-sm font-bold transition-colors whitespace-nowrap cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed ${
+                studioTab === 'passages'
+                  ? 'bg-sky-600 text-white shadow-xs'
+                  : 'text-slate-600 hover:text-slate-900'
+              }`}
+            >
+              <BookOpen className="h-4 w-4 shrink-0" aria-hidden="true" />
+              <span>Passages &amp; Stories</span>
+            </button>
+
+            <button
+              type="button"
+              role="tab"
+              aria-selected={studioTab === 'dialogues'}
+              disabled={audioControlsLocked}
+              onClick={() => handleSwitchStudioTab('dialogues')}
+              className={`inline-flex items-center gap-1.5 rounded-lg px-3.5 py-2 text-xs sm:text-sm font-bold transition-colors whitespace-nowrap cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed ${
+                studioTab === 'dialogues'
+                  ? 'bg-sky-600 text-white shadow-xs'
+                  : 'text-slate-600 hover:text-slate-900'
+              }`}
+            >
+              <MessageSquare className="h-4 w-4 shrink-0" aria-hidden="true" />
+              <span>Partner Dialogues</span>
+            </button>
+          </div>
+
+          <p className="text-xs text-slate-500">
+            {studioTab === 'dialogues'
+              ? `${passage.level} Everyday Conversations · Listen to your partner, then record your lines in one clip`
+              : `${passage.level} Reading Studio · Tongue Twister Warm-Ups & Passages`}
+          </p>
+        </div>
+      )}
+
+      {studioTab === 'dialogues' && activeDialogue ? (
+        <div className="space-y-5">
+          {/* Dialogue Picker for Selected P1–P6 Level */}
+          <section
+            aria-label="Choose a Partner Dialogue"
+            className="rounded-2xl border border-slate-200 bg-white p-4 sm:p-5 shadow-sm space-y-3.5"
+          >
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-2">
+                <Users className="h-4 w-4 text-sky-600 shrink-0" aria-hidden="true" />
+                <h2 className="font-display text-base font-bold text-slate-900">
+                  {passage.level} Partner Dialogues
+                </h2>
+              </div>
+              <span className="text-xs text-slate-500">
+                Choose a conversation, swap roles anytime, and practise your lines aloud.
+              </span>
+            </div>
+
+            <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
+              {levelDialogues.map((dlg) => {
+                const isSelected = dlg.id === activeDialogue.id;
+                return (
+                  <button
+                    key={dlg.id}
+                    type="button"
+                    disabled={audioControlsLocked}
+                    onClick={() => handleSelectDialogue(dlg.id)}
+                    className={`text-left rounded-xl border p-4 transition-colors cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed focus-visible:outline-2 focus-visible:outline-sky-600 ${
+                      isSelected
+                        ? 'border-sky-300 bg-sky-50/75 ring-1 ring-sky-200'
+                        : 'border-slate-200 bg-white hover:bg-slate-50'
+                    }`}
+                  >
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-xs font-semibold text-sky-700">
+                        Dialogue {dlg.number} · {dlg.roleA} &amp; {dlg.roleB}
+                      </span>
+                      <span className="text-xs text-slate-500 tabular-nums">
+                        {dlg.turns.length} turns
+                      </span>
+                    </div>
+                    <p className="mt-1 font-display text-base font-bold text-slate-900">
+                      {dlg.title}
+                    </p>
+                    <p className="mt-0.5 text-xs text-slate-500">{dlg.setting}</p>
+                  </button>
+                );
+              })}
+            </div>
+          </section>
+
+          <div className="grid grid-cols-1 gap-6 lg:grid-cols-12 items-start">
+            {/* Left Zone: Script Chat Bubbles + Safari-Safe Recording Controls */}
+            <section className="lg:col-span-7 rounded-2xl border border-slate-200 bg-white p-5 sm:p-7 shadow-sm space-y-5">
+              <div className="flex flex-wrap items-start justify-between gap-3 border-b border-slate-100 pb-4">
+                <div>
+                  <div className="flex flex-wrap items-center gap-2 text-xs text-slate-500">
+                    <span className="font-semibold text-sky-700">{activeDialogue.level}</span>
+                    <span aria-hidden="true">·</span>
+                    <span>{activeDialogue.setting}</span>
+                    <span aria-hidden="true">·</span>
+                    <span className="tabular-nums">
+                      {dialogueUserTurns.length} Your Turn lines ({wordCount} words)
+                    </span>
+                  </div>
+                  <h3 className="mt-1.5 font-display text-2xl font-bold text-slate-900">
+                    {activeDialogue.title}
+                  </h3>
+                </div>
+
+                <div className="flex flex-wrap items-center gap-2 shrink-0">
+                  <button
+                    type="button"
+                    disabled={audioControlsLocked}
+                    onClick={() => void handlePlayFullConversation()}
+                    className={`inline-flex items-center gap-1.5 rounded-lg border px-3 py-2 text-xs font-semibold transition-colors whitespace-nowrap cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed ${
+                      isPlayingFullConversation
+                        ? 'border-sky-600 bg-sky-600 text-white hover:bg-sky-700'
+                        : 'border-sky-200 bg-sky-50 text-sky-900 hover:bg-sky-100'
+                    }`}
+                  >
+                    {isPlayingFullConversation ? (
+                      <>
+                        <Square className="h-3.5 w-3.5 fill-current shrink-0" aria-hidden="true" />
+                        <span>Stop Conversation</span>
+                      </>
+                    ) : (
+                      <>
+                        <Volume2 className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                        <span>Play Full Conversation</span>
+                      </>
+                    )}
+                  </button>
+
+                  <button
+                    type="button"
+                    disabled={audioControlsLocked}
+                    onClick={handleSwapDialogueRoles}
+                    className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 py-2 text-xs font-semibold text-slate-700 transition-colors hover:bg-slate-50 whitespace-nowrap cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
+                  >
+                    <ArrowLeftRight className="h-3.5 w-3.5 text-sky-600 shrink-0" aria-hidden="true" />
+                    <span>Swap Roles</span>
+                  </button>
+                </div>
+              </div>
+
+              {/* Role & Voice Bar */}
+              <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-slate-200 bg-slate-50/70 px-3.5 py-2.5 text-xs">
+                <div className="flex flex-wrap items-center gap-3">
+                  <span className="text-slate-600">
+                    Partner (left): <strong className="text-slate-900">{dialoguePartnerRoleLabel}</strong>
+                  </span>
+                  <span className="text-slate-300" aria-hidden="true">|</span>
+                  <span className="text-sky-800">
+                    Your Turn (right): <strong className="text-sky-950">{dialogueUserRoleLabel}</strong>
+                  </span>
+                </div>
+
+                <label className="inline-flex items-center gap-1.5">
+                  <span className="text-slate-500 font-medium">Teacher Voice:</span>
+                  <select
+                    aria-label="Choose teacher voice accent"
+                    disabled={audioControlsLocked}
+                    value={selectedVoiceId}
+                    onChange={(e) => onVoiceChange(e.target.value)}
+                    className="rounded-lg border border-slate-200 bg-white px-2.5 py-1 text-xs font-medium text-slate-700 focus-visible:outline-2 focus-visible:outline-sky-600 cursor-pointer disabled:opacity-55"
+                  >
+                    {voices.map((voice) => (
+                      <option key={voice.id} value={voice.id}>
+                        {voice.label}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+              </div>
+
+              {/* Chat Bubbles Script */}
+              <div className="space-y-3 rounded-xl border border-slate-200 bg-slate-50/60 p-4 sm:p-5">
+                {(() => {
+                  let userTurnNumber = 0;
+                  return activeDialogue.turns.map((turn) => {
+                    const isUserTurn = turn.speaker === dialogueUserRole;
+                    if (isUserTurn) {
+                      userTurnNumber += 1;
+                    }
+                    const isTurnLoading = dialogueLoadingTurnId === turn.id;
+                    const isTurnPlaying = dialoguePlayingTurnId === turn.id;
+                    const speakerName = turn.speaker === 'A' ? activeDialogue.roleA : activeDialogue.roleB;
+
+                    if (isUserTurn) {
+                      return (
+                        <div key={turn.id} className="flex justify-end">
+                          <div
+                            className={`w-full sm:max-w-[85%] rounded-2xl rounded-br-sm border px-4 py-3 shadow-2xs transition-colors ${
+                              isTurnPlaying
+                                ? 'border-sky-500 bg-sky-100 ring-2 ring-sky-300'
+                                : phase === 'recording'
+                                  ? 'border-sky-400 bg-sky-50 ring-1 ring-sky-200'
+                                  : 'border-sky-300 bg-sky-50/90'
+                            }`}
+                          >
+                            <div className="flex items-center justify-between gap-2 mb-1">
+                              <span className="inline-flex items-center gap-1.5 text-[11px] font-bold uppercase tracking-wide text-sky-800">
+                                <span className="inline-flex h-4 min-w-4 items-center justify-center rounded bg-sky-600 px-1 text-[10px] font-bold text-white tabular-nums">
+                                  {userTurnNumber}
+                                </span>
+                                <span>Your Turn · {speakerName}</span>
+                              </span>
+                              {isTurnPlaying && (
+                                <span className="text-[11px] font-semibold text-sky-700">
+                                  Speaking...
+                                </span>
+                              )}
+                            </div>
+                            <p className="text-base sm:text-lg font-medium leading-relaxed text-slate-900">
+                              {turn.text}
+                            </p>
+                          </div>
+                        </div>
+                      );
+                    }
+
+                    return (
+                      <div key={turn.id} className="flex justify-start">
+                        <div
+                          className={`w-full sm:max-w-[85%] rounded-2xl rounded-bl-sm border px-4 py-3 shadow-2xs transition-colors ${
+                            isTurnPlaying
+                              ? 'border-amber-400 bg-amber-50/80 ring-2 ring-amber-300'
+                              : 'border-slate-200 bg-white'
+                          }`}
+                        >
+                          <div className="flex flex-wrap items-center justify-between gap-2 mb-1">
+                            <span className="text-[11px] font-bold uppercase tracking-wide text-slate-500">
+                              Partner · {speakerName}
+                            </span>
+                            <button
+                              type="button"
+                              disabled={audioControlsLocked}
+                              onClick={() => handleHearPartnerTurn(turn)}
+                              className={`inline-flex items-center gap-1 rounded-md border px-2 py-0.5 text-[11px] font-semibold transition-colors whitespace-nowrap cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed ${
+                                isTurnPlaying && !isPlayingFullConversation
+                                  ? 'border-sky-600 bg-sky-600 text-white'
+                                  : 'border-slate-200 bg-slate-50 text-slate-700 hover:bg-slate-100'
+                              }`}
+                            >
+                              {isTurnLoading ? (
+                                <Loader2 className="h-3 w-3 animate-spin" aria-hidden="true" />
+                              ) : isTurnPlaying && !isPlayingFullConversation ? (
+                                <Square className="h-2.5 w-2.5 fill-current" aria-hidden="true" />
+                              ) : (
+                                <Volume2 className="h-3 w-3 text-sky-600" aria-hidden="true" />
+                              )}
+                              <span>
+                                {isTurnLoading
+                                  ? 'Loading...'
+                                  : isTurnPlaying && !isPlayingFullConversation
+                                    ? 'Stop'
+                                    : 'Hear'}
+                              </span>
+                            </button>
+                          </div>
+                          <p className="text-sm sm:text-base font-medium leading-relaxed text-slate-800">
+                            {turn.text}
+                          </p>
+                        </div>
+                      </div>
+                    );
+                  });
+                })()}
+              </div>
+
+              <p className="text-xs text-slate-600">
+                <strong className="font-semibold text-slate-800">Teacher&apos;s Focus:</strong>{' '}
+                {activeDialogue.focusSkill}
+              </p>
+
+              {/* Inline Error Alert */}
+              {errorMessage && (
+                <div
+                  role="alert"
+                  className="rounded-xl border border-rose-200 bg-rose-50 p-4 flex items-start gap-3 text-sm text-rose-900"
+                >
+                  <AlertCircle className="h-5 w-5 text-rose-600 shrink-0 mt-0.5" aria-hidden="true" />
+                  <div className="min-w-0">
+                    <p className="font-semibold">Heads up</p>
+                    <p className="mt-0.5 text-rose-800">{errorMessage}</p>
+                    {errorDetails && (
+                      <p className="mt-1.5 font-mono text-xs text-rose-700 break-words">
+                        Server/API error: {errorDetails}
+                      </p>
+                    )}
+                  </div>
+                </div>
+              )}
+
+              {/* Safari-Safe Dialogue Recording Controls */}
+              <div className="border-t border-slate-100 pt-5">
+                {(phase === 'idle' || phase === 'ready' || phase === 'preparing') && (
+                  <div className="rounded-xl border border-sky-200 bg-sky-50/60 p-4 sm:p-5 flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
+                    <div>
+                      <h4 className="font-display text-base font-bold text-slate-900">
+                        Ready to Practise Your Lines?
+                      </h4>
+                      <p className="text-xs sm:text-sm text-slate-600 mt-0.5">
+                        Listen to your partner cues first, then record all {dialogueUserTurns.length} of your highlighted lines in order in one clear clip.
+                      </p>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => void startRecording()}
+                      className="inline-flex items-center justify-center gap-2 rounded-lg bg-sky-600 px-5 py-3 text-sm font-semibold text-white shadow-xs transition-colors hover:bg-sky-700 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-sky-600 whitespace-nowrap shrink-0 cursor-pointer"
+                    >
+                      <Mic className="h-4 w-4 shrink-0" aria-hidden="true" />
+                      <span>Record My Lines</span>
+                    </button>
+                  </div>
+                )}
+
+                {phase === 'recording' && (
+                  <div className="space-y-4">
+                    <div className="flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
+                      <div className="flex items-center gap-3">
+                        <span className="inline-flex h-3 w-3 rounded-full bg-rose-600 animate-pulse" aria-hidden="true" />
+                        <div>
+                          <h4 className="font-display text-base font-semibold text-slate-900">
+                            Recording Your Lines (Turns 1–{dialogueUserTurns.length})
+                          </h4>
+                          <p className="text-xs text-slate-500 tabular-nums">
+                            {formatSeconds(recordElapsed)} / {formatSeconds(MAX_RECORD_SECONDS)} max · Audio playback paused for clean mic input
+                          </p>
+                        </div>
+                      </div>
+
+                      <div className="flex items-center gap-2.5 shrink-0">
+                        <button
+                          type="button"
+                          onClick={() => resetSession('idle')}
+                          className="rounded-lg border border-slate-200 bg-white px-4 py-2.5 text-sm font-semibold text-slate-700 transition-colors hover:bg-slate-50 whitespace-nowrap shrink-0 cursor-pointer"
+                        >
+                          Cancel
+                        </button>
+                        <button
+                          type="button"
+                          disabled={serverStatus !== 'ready'}
+                          onClick={handleStopAndCheckDialogue}
+                          className="inline-flex items-center gap-2 rounded-lg bg-rose-600 px-5 py-2.5 text-sm font-semibold text-white transition-colors hover:bg-rose-700 disabled:opacity-50 disabled:cursor-not-allowed focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-rose-600 whitespace-nowrap shrink-0 cursor-pointer"
+                        >
+                          <Square className="h-4 w-4 fill-current" aria-hidden="true" />
+                          <span>{serverStatus === 'ready' ? 'Stop & Check' : 'Warming up...'}</span>
+                        </button>
+                      </div>
+                    </div>
+
+                    <LiveSoundBar stream={mediaStream} isRecording={phase === 'recording'} />
+
+                    <div className="h-1.5 w-full overflow-hidden rounded-full bg-slate-100">
+                      <div
+                        className="h-full bg-rose-500 transition-all duration-300"
+                        style={{ width: `${recordPercent}%` }}
+                      />
+                    </div>
+                  </div>
+                )}
+
+                {phase === 'review' && (
+                  <div className="space-y-4">
+                    <div className="flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
+                      <div>
+                        <h4 className="font-display text-base font-semibold text-slate-900">
+                          Recording Saved ({formatSeconds(recordElapsed)})
+                        </h4>
+                        <p className="text-sm text-slate-600 mt-0.5">
+                          Listen to your recording or submit your {dialogueUserTurns.length} lines for scoring.
+                        </p>
+                      </div>
+
+                      <div className="flex flex-wrap items-center gap-3 shrink-0">
+                        <button
+                          type="button"
+                          onClick={() => void startRecording()}
+                          className="inline-flex items-center gap-2 rounded-lg border border-slate-200 bg-white px-4 py-2.5 text-sm font-semibold text-slate-700 transition-colors hover:bg-slate-50 whitespace-nowrap shrink-0 cursor-pointer"
+                        >
+                          <RotateCcw className="h-4 w-4" aria-hidden="true" />
+                          Re-record
+                        </button>
+                        <button
+                          type="button"
+                          disabled={serverStatus !== 'ready'}
+                          onClick={() => void submitAudioForGrading()}
+                          className="inline-flex items-center gap-2 rounded-lg bg-sky-600 px-5 py-2.5 text-sm font-semibold text-white transition-colors hover:bg-sky-700 disabled:opacity-50 disabled:cursor-not-allowed focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-sky-600 whitespace-nowrap shrink-0 cursor-pointer"
+                        >
+                          <Send className="h-4 w-4" aria-hidden="true" />
+                          {serverStatus === 'ready' ? 'Check My Lines' : 'Warming up...'}
+                        </button>
+                      </div>
+                    </div>
+
+                    {recordedAudioUrl && (
+                      <div className="rounded-xl border border-slate-200 bg-slate-50 p-3">
+                        <audio controls src={recordedAudioUrl} className="h-10 w-full" />
+                      </div>
+                    )}
+                  </div>
+                )}
+
+                {phase === 'grading' && (
+                  <SpeechAnalysisMeter
+                    mode="read-aloud"
+                    statusHint={gradingStep}
+                    completed={gradingDone}
+                  />
+                )}
+              </div>
+            </section>
+
+            {/* Right Zone: Dialogue Tips & Grading Rubric */}
+            <aside className="lg:col-span-5 space-y-6">
+              <div className="rounded-2xl border border-slate-200 bg-white p-5 sm:p-6 shadow-sm space-y-4">
+                <div>
+                  <h2 className="font-display text-lg font-semibold text-slate-900">
+                    How Partner Dialogue Practice Works
+                  </h2>
+                  <p className="text-xs text-slate-500 mt-0.5">
+                    Clean, echo-free speaking practice on iPad, Safari, Chrome, and mobile.
+                  </p>
+                </div>
+
+                <ol className="space-y-3 border-t border-slate-100 pt-4 text-xs sm:text-sm text-slate-700">
+                  <li className="flex items-start gap-2.5">
+                    <span className="inline-flex h-5 w-5 shrink-0 items-center justify-center rounded-full bg-sky-100 text-xs font-bold text-sky-800">
+                      1
+                    </span>
+                    <span>
+                      Tap <strong>Play Full Conversation</strong> or <strong>Hear</strong> on any partner bubble to learn the rhythm and tone.
+                    </span>
+                  </li>
+                  <li className="flex items-start gap-2.5">
+                    <span className="inline-flex h-5 w-5 shrink-0 items-center justify-center rounded-full bg-sky-100 text-xs font-bold text-sky-800">
+                      2
+                    </span>
+                    <span>
+                      Use <strong>Swap Roles</strong> whenever you want to practise the other speaker&apos;s lines.
+                    </span>
+                  </li>
+                  <li className="flex items-start gap-2.5">
+                    <span className="inline-flex h-5 w-5 shrink-0 items-center justify-center rounded-full bg-sky-100 text-xs font-bold text-sky-800">
+                      3
+                    </span>
+                    <span>
+                      Tap <strong>Record My Lines</strong>, read your numbered blue bubbles (1–{dialogueUserTurns.length}) in order, then tap <strong>Stop &amp; Check</strong> for instant feedback.
+                    </span>
+                  </li>
+                </ol>
+              </div>
+
+              <div className="overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-sm">
+                <div className="p-5 sm:p-6 space-y-4">
+                  <div>
+                    <h2 className="font-display text-lg font-semibold text-slate-900">
+                      How Your Dialogue Lines Are Graded
+                    </h2>
+                    <p className="text-xs text-slate-500 mt-0.5">
+                      Only your highlighted lines are checked out of 10.
+                    </p>
+                  </div>
+
+                  <div className="space-y-3 border-t border-slate-100 pt-4 text-sm">
+                    <div className="flex items-start justify-between gap-3">
+                      <div>
+                        <p className="font-semibold text-slate-900">01. Pronunciation</p>
+                        <p className="text-xs text-slate-600 mt-0.5">
+                          Clear vowels and crisp word endings (-t, -d, -s, -k, -ed).
+                        </p>
+                      </div>
+                      <span className="text-xs font-semibold text-slate-500 tabular-nums shrink-0">
+                        / 10
+                      </span>
+                    </div>
+
+                    <div className="flex items-start justify-between gap-3 border-t border-slate-100 pt-3">
+                      <div>
+                        <p className="font-semibold text-slate-900">02. Intonation &amp; Expression</p>
+                        <p className="text-xs text-slate-600 mt-0.5">
+                          Friendly conversational tone, rising questions (?), and warm energy (!).
+                        </p>
+                      </div>
+                      <span className="text-xs font-semibold text-slate-500 tabular-nums shrink-0">
+                        / 10
+                      </span>
+                    </div>
+
+                    <div className="flex items-start justify-between gap-3 border-t border-slate-100 pt-3">
+                      <div>
+                        <p className="font-semibold text-slate-900">03. Punctuation &amp; Pacing</p>
+                        <p className="text-xs text-slate-600 mt-0.5">
+                          Natural conversational speed with clear pauses between turns.
+                        </p>
+                      </div>
+                      <span className="text-xs font-semibold text-slate-500 tabular-nums shrink-0">
+                        / 10
+                      </span>
+                    </div>
+                  </div>
+                </div>
+              </div>
+            </aside>
+          </div>
+        </div>
+      ) : (
+        <>
+          {/* Compact Collapsible Warm-Up: Tongue Twisters Card */}
+      {levelTwisters.length > 0 && (
+        <section
+          aria-label="Tongue Twister Warm-Ups"
+          className="rounded-2xl border border-amber-200/90 bg-gradient-to-br from-amber-50/75 via-white to-sky-50/40 p-4 sm:p-5 shadow-sm"
+        >
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div className="flex items-center gap-2.5 min-w-0">
+              <div className="flex h-8 w-8 items-center justify-center rounded-xl bg-amber-100 text-amber-700 shrink-0">
+                <Sparkles className="h-4 w-4" aria-hidden="true" />
+              </div>
+              <div className="min-w-0">
+                <div className="flex flex-wrap items-center gap-2">
+                  <h2 className="font-display text-sm sm:text-base font-bold text-slate-900">
+                    Warm-Up: Tongue Twisters
+                  </h2>
+                  <span className="text-xs font-semibold text-amber-800">
+                    {passage.level} · {levelTwisters.length} Pronunciation Drills
+                  </span>
+                </div>
+                <p className="text-xs text-slate-600 truncate">
+                  Listen slow or normal first, then tap Practice Now to warm up your voice.
+                </p>
+              </div>
+            </div>
+
+            <div className="flex items-center gap-2 shrink-0">
+              {activeTwister && (
+                <button
+                  type="button"
+                  disabled={audioControlsLocked}
+                  onClick={handleExitTwister}
+                  className="inline-flex items-center gap-1.5 rounded-lg border border-sky-200 bg-sky-50 px-3 py-1.5 text-xs font-semibold text-sky-800 transition-colors hover:bg-sky-100 disabled:opacity-50 disabled:cursor-not-allowed whitespace-nowrap cursor-pointer"
+                >
+                  <ArrowLeft className="h-3.5 w-3.5" aria-hidden="true" />
+                  <span>Back to Passage</span>
+                </button>
+              )}
+              <button
+                type="button"
+                aria-expanded={twistersOpen}
+                onClick={() => setTwistersOpen((prev) => !prev)}
+                className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 transition-colors hover:bg-slate-50 whitespace-nowrap cursor-pointer"
+              >
+                <span>{twistersOpen ? 'Hide' : 'Show'}</span>
+                {twistersOpen ? (
+                  <ChevronUp className="h-3.5 w-3.5" aria-hidden="true" />
+                ) : (
+                  <ChevronDown className="h-3.5 w-3.5" aria-hidden="true" />
+                )}
+              </button>
+            </div>
+          </div>
+
+          {twistersOpen && (
+            <div className="mt-3.5 grid grid-cols-1 gap-3 md:grid-cols-2 border-t border-amber-200/60 pt-3.5">
+              {levelTwisters.map((twister) => {
+                const slowKey = `${twister.id}:slow`;
+                const normalKey = `${twister.id}:normal`;
+                const isSlowLoading = loadingTwisterKey === slowKey;
+                const isSlowPlaying = playingTwisterKey === slowKey;
+                const isNormalLoading = loadingTwisterKey === normalKey;
+                const isNormalPlaying = playingTwisterKey === normalKey;
+                const isActive = activeTwister?.id === twister.id;
+
+                return (
+                  <div
+                    key={twister.id}
+                    className={`rounded-xl border p-3.5 flex flex-col justify-between gap-3 transition-colors ${
+                      isActive
+                        ? 'border-sky-300 bg-sky-50/50 ring-1 ring-sky-200'
+                        : 'border-slate-200/90 bg-white'
+                    }`}
+                  >
+                    <div className="space-y-1.5">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <h3 className="font-display text-sm font-bold text-slate-900">
+                          {twister.title}
+                        </h3>
+                        <span className="rounded-md border border-amber-200 bg-amber-50/90 px-2 py-0.5 text-[11px] font-semibold text-amber-900">
+                          {twister.focusTag}
+                        </span>
+                      </div>
+                      <p className="text-sm font-medium leading-relaxed text-slate-800">
+                        {twister.text}
+                      </p>
+                    </div>
+
+                    <div className="flex flex-wrap items-center gap-2 pt-0.5">
+                      <button
+                        type="button"
+                        disabled={audioControlsLocked}
+                        onClick={() => handlePlayTwister(twister, 'slow')}
+                        className={`inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-xs font-semibold transition-colors whitespace-nowrap cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed ${
+                          isSlowPlaying
+                            ? 'border-sky-600 bg-sky-600 text-white hover:bg-sky-700'
+                            : 'border-slate-200 bg-slate-50 text-slate-700 hover:bg-slate-100'
+                        }`}
+                      >
+                        {isSlowLoading ? (
+                          <Loader2 className="h-3.5 w-3.5 animate-spin shrink-0" aria-hidden="true" />
+                        ) : isSlowPlaying ? (
+                          <Square className="h-3 w-3 fill-current shrink-0" aria-hidden="true" />
+                        ) : (
+                          <Volume2 className="h-3.5 w-3.5 shrink-0 text-sky-600" aria-hidden="true" />
+                        )}
+                        <span>
+                          {isSlowLoading ? 'Loading...' : isSlowPlaying ? 'Stop' : 'Hear Slow'}
+                        </span>
+                      </button>
+
+                      <button
+                        type="button"
+                        disabled={audioControlsLocked}
+                        onClick={() => handlePlayTwister(twister, 'normal')}
+                        className={`inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-xs font-semibold transition-colors whitespace-nowrap cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed ${
+                          isNormalPlaying
+                            ? 'border-sky-600 bg-sky-600 text-white hover:bg-sky-700'
+                            : 'border-slate-200 bg-slate-50 text-slate-700 hover:bg-slate-100'
+                        }`}
+                      >
+                        {isNormalLoading ? (
+                          <Loader2 className="h-3.5 w-3.5 animate-spin shrink-0" aria-hidden="true" />
+                        ) : isNormalPlaying ? (
+                          <Square className="h-3 w-3 fill-current shrink-0" aria-hidden="true" />
+                        ) : (
+                          <Volume2 className="h-3.5 w-3.5 shrink-0 text-amber-600" aria-hidden="true" />
+                        )}
+                        <span>
+                          {isNormalLoading ? 'Loading...' : isNormalPlaying ? 'Stop' : 'Hear Normal'}
+                        </span>
+                      </button>
+
+                      <button
+                        type="button"
+                        disabled={audioControlsLocked}
+                        onClick={() => handlePracticeTwister(twister)}
+                        className={`ml-auto inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-bold transition-colors whitespace-nowrap cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed ${
+                          isActive
+                            ? 'bg-sky-700 text-white shadow-xs'
+                            : 'bg-sky-600 text-white hover:bg-sky-700 shadow-2xs'
+                        }`}
+                      >
+                        <Mic className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                        <span>{isActive ? 'Practising' : 'Practice Now'}</span>
+                      </button>
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          )}
+        </section>
+      )}
+
+      <div className="grid grid-cols-1 gap-6 lg:grid-cols-12 items-start">
       {/* Left Zone (62%): Reading Passage & Timer / Recorder Stage */}
       <section className="lg:col-span-7 rounded-2xl border border-slate-200 bg-white p-6 sm:p-8 shadow-sm space-y-6">
         <div className="flex flex-wrap items-start justify-between gap-3 border-b border-slate-100 pb-4">
           <div>
             <div className="flex flex-wrap items-center gap-2 text-xs text-slate-500">
-              <span className="font-semibold text-sky-700">{passage.level}</span>
+              <span className="font-semibold text-sky-700">{effectivePassage.level}</span>
               <span aria-hidden="true">·</span>
-              <span>{passage.topic}</span>
+              <span>{effectivePassage.topic}</span>
               <span aria-hidden="true">·</span>
               <span className="tabular-nums">{wordCount} words</span>
               <span aria-hidden="true">·</span>
@@ -837,31 +1989,45 @@ export function ReadAloudStudio({
               </span>
             </div>
             <h2 className="mt-1.5 font-display text-2xl font-bold text-slate-900">
-              {passage.title}
+              {effectivePassage.title}
             </h2>
           </div>
-          <div className="inline-flex items-center gap-1.5 text-xs font-medium text-slate-500">
-            <BookOpen className="h-4 w-4 text-sky-600" aria-hidden="true" />
-            <span>Read every word clearly</span>
+          <div className="flex items-center gap-2">
+            {activeTwister ? (
+              <button
+                type="button"
+                disabled={audioControlsLocked}
+                onClick={handleExitTwister}
+                className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-slate-50 px-3 py-1.5 text-xs font-semibold text-slate-700 transition-colors hover:bg-slate-100 disabled:opacity-50 disabled:cursor-not-allowed whitespace-nowrap cursor-pointer"
+              >
+                <ArrowLeft className="h-3.5 w-3.5" aria-hidden="true" />
+                <span>Back to Passage</span>
+              </button>
+            ) : (
+              <div className="inline-flex items-center gap-1.5 text-xs font-medium text-slate-500">
+                <BookOpen className="h-4 w-4 text-sky-600" aria-hidden="true" />
+                <span>Read every word clearly</span>
+              </div>
+            )}
           </div>
         </div>
 
         {/* Passage Text Display */}
         <div className="rounded-xl border border-slate-200 bg-slate-50/70 p-5 sm:p-6">
           <p className="text-xl sm:text-2xl leading-[1.8] font-medium text-slate-900">
-            {passage.text}
+            {effectivePassage.text}
           </p>
         </div>
 
         <div className="space-y-3">
           <p className="text-xs text-slate-600">
             <strong className="font-semibold text-slate-800">Teacher&apos;s Focus:</strong>{' '}
-            {passage.focusSkill}
+            {effectivePassage.focusSkill}
           </p>
 
           {phase !== 'recording' && phase !== 'grading' && (
             <ModelReadingPlayer
-              text={passage.text}
+              text={effectivePassage.text}
               buttonLabel="🔊 Hear Model Reading"
               helperTag="Practice Aid"
               voices={voices}
@@ -1113,7 +2279,7 @@ export function ReadAloudStudio({
                   <button
                     type="button"
                     disabled={serverStatus !== 'ready'}
-                    onClick={() => void handleSubmitForGrading()}
+                    onClick={() => void submitAudioForGrading()}
                     className="inline-flex items-center gap-2 rounded-lg bg-sky-600 px-5 py-2.5 text-sm font-semibold text-white transition-colors hover:bg-sky-700 disabled:opacity-50 disabled:cursor-not-allowed focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-sky-600 whitespace-nowrap shrink-0 cursor-pointer"
                   >
                     <Send className="h-4 w-4" aria-hidden="true" />
@@ -1200,6 +2366,9 @@ export function ReadAloudStudio({
           </div>
         </div>
       </aside>
+      </div>
+        </>
+      )}
     </div>
   );
 }
