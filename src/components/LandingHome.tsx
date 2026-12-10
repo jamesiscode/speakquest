@@ -1,5 +1,5 @@
 import { useMemo, useState } from 'react';
-import { ArrowRight, CheckCircle2, Download, LockOpen, ShieldCheck } from 'lucide-react';
+import { ArrowRight, CheckCircle2, Download, LockOpen, ShieldCheck, UserPlus } from 'lucide-react';
 import { DICTATION_SAMPLES } from '../data/dictationSamples';
 import { ESCAPE_ROOMS } from '../data/escapeRooms';
 import { LEVEL_INFO, PASSAGES } from '../data/passages';
@@ -24,6 +24,7 @@ interface LandingHomeProps {
   onStartDictation: () => void;
   onOpenGuide: () => void;
   onOpenPrivacyBackup: () => void;
+  onRequestNextStudent: () => void;
 }
 
 type ActivityMode = 'dictation' | 'practice' | 'escape-rooms';
@@ -324,6 +325,7 @@ export function LandingHome({
   onStartDictation,
   onOpenGuide,
   onOpenPrivacyBackup,
+  onRequestNextStudent,
 }: LandingHomeProps) {
   const [selectedMode, setSelectedMode] = useState<ActivityMode>('dictation');
 
@@ -417,8 +419,8 @@ export function LandingHome({
         }
       : selectedMode === 'practice'
         ? {
-            modeLabel: 'Read Aloud Studio — Reading & Speaking Practice',
-            buttonLabel: `Start ${selectedLevel} Read Aloud`,
+            modeLabel: 'Speaking Studio — Reading & Speaking Practice',
+            buttonLabel: `Start ${selectedLevel} Speaking Studio`,
             buttonClass: 'bg-sky-600 hover:bg-sky-700 focus-visible:outline-sky-600',
             barClass: 'border-sky-200 bg-sky-50/60',
             tagClass: 'text-sky-800',
@@ -492,23 +494,35 @@ export function LandingHome({
     <div className="space-y-6 pb-4">
       {/* Clean Hero Header */}
       <section className="relative overflow-hidden rounded-3xl border border-sky-200/80 bg-gradient-to-br from-white via-sky-50/80 to-amber-50/70 px-6 py-6 sm:px-8 sm:py-7 shadow-sm">
-        <div className="relative z-10 max-w-2xl space-y-2.5">
-          <h1 className="font-display text-3xl sm:text-4xl lg:text-5xl font-bold tracking-tight text-slate-900 text-balance">
-            SpeakQuest HK
-          </h1>
-          <p className="text-sm sm:text-base lg:text-lg font-semibold text-sky-800 max-w-xl">
-            HK Primary (P1–P6) Weekly Dictation, Oral Exam &amp; Speaking Studio
-          </p>
-          <div className="pt-0.5">
-            <button
-              type="button"
-              onClick={onOpenGuide}
-              className="inline-flex items-center gap-1 text-xs sm:text-sm font-semibold text-sky-700 hover:text-sky-900 hover:underline underline-offset-4 whitespace-nowrap shrink-0 cursor-pointer"
-            >
-              <span>Oral &amp; Dictation Tips</span>
-              <span aria-hidden="true">→</span>
-            </button>
+        <div className="relative z-10 flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
+          <div className="max-w-2xl space-y-2.5">
+            <h1 className="font-display text-3xl sm:text-4xl lg:text-5xl font-bold tracking-tight text-slate-900 text-balance">
+              SpeakQuest HK
+            </h1>
+            <p className="text-sm sm:text-base lg:text-lg font-semibold text-sky-800 max-w-xl">
+              HK Primary (P1–P6) Weekly Dictation, Speaking Studio &amp; Oral Exam
+            </p>
+            <div className="pt-0.5">
+              <button
+                type="button"
+                onClick={onOpenGuide}
+                className="inline-flex items-center gap-1 text-xs sm:text-sm font-semibold text-sky-700 hover:text-sky-900 hover:underline underline-offset-4 whitespace-nowrap shrink-0 cursor-pointer"
+              >
+                <span>Oral &amp; Dictation Tips</span>
+                <span aria-hidden="true">→</span>
+              </button>
+            </div>
           </div>
+
+          <button
+            type="button"
+            onClick={onRequestNextStudent}
+            title="Clear current student work for the next student"
+            className="inline-flex items-center gap-1.5 self-start rounded-xl border border-amber-300/90 bg-white/95 px-3 py-1.5 text-xs font-bold text-amber-900 shadow-2xs transition-colors hover:bg-amber-50 whitespace-nowrap shrink-0 cursor-pointer focus-visible:outline-2 focus-visible:outline-amber-600"
+          >
+            <UserPlus className="h-3.5 w-3.5 text-amber-700 shrink-0" aria-hidden="true" />
+            <span>Next Student</span>
+          </button>
         </div>
 
         {/* Clean HK Victoria Harbour Silhouette Artwork */}
@@ -574,7 +588,52 @@ export function LandingHome({
             </div>
           </button>
 
-          {/* Activity 2: Oral Exam: TSA Escape Rooms */}
+          {/* Activity 2: Speaking Studio */}
+          <button
+            type="button"
+            aria-pressed={selectedMode === 'practice'}
+            onClick={() => setSelectedMode('practice')}
+            className={`group text-left rounded-3xl border p-5 transition-all duration-200 hover:-translate-y-0.5 active:scale-[0.99] cursor-pointer focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-sky-600 flex flex-col justify-between gap-4 ${
+              selectedMode === 'practice'
+                ? 'border-sky-500 bg-gradient-to-br from-sky-50/90 via-white to-sky-100/60 ring-2 ring-sky-500/25 shadow-md'
+                : 'border-sky-200/80 bg-white/95 shadow-sm hover:border-sky-300 hover:shadow-md'
+            }`}
+          >
+            <div className="flex flex-col-reverse xl:flex-row xl:items-center xl:justify-between gap-3">
+              <div className="space-y-1.5">
+                <span className="inline-flex items-center gap-1 rounded-md border border-sky-200 bg-sky-50 px-2.5 py-0.5 text-[11px] font-bold text-sky-800">
+                  🎙️ Reading &amp; Speaking Practice
+                </span>
+                <h3 className="font-display text-xl font-bold text-slate-900 leading-snug">
+                  Speaking Studio
+                </h3>
+                <p className="text-sm leading-relaxed text-slate-600">
+                  Read Aloud Stories, Tongue Twisters, Partner Dialogues &amp; KS2 Debate (P4–P6)
+                </p>
+              </div>
+              <div className="self-start xl:self-center transition-transform duration-200 group-hover:scale-105">
+                <MicrophoneSoundwavesSvg />
+              </div>
+            </div>
+
+            <div className="flex flex-wrap items-center justify-between gap-3 border-t border-sky-200/60 pt-3">
+              <span className="text-xs font-medium text-slate-500">
+                3 HK passages · Custom text
+              </span>
+              <span
+                className={`inline-flex items-center gap-1.5 text-xs font-bold whitespace-nowrap shrink-0 ${
+                  selectedMode === 'practice' ? 'text-sky-700' : 'text-slate-500'
+                }`}
+              >
+                {selectedMode === 'practice' && (
+                  <CheckCircle2 className="h-4 w-4 text-sky-600" aria-hidden="true" />
+                )}
+                <span>{selectedMode === 'practice' ? 'Selected' : 'Choose'}</span>
+              </span>
+            </div>
+          </button>
+
+          {/* Activity 3: Oral Exam: TSA Escape Rooms */}
           <button
             type="button"
             aria-pressed={selectedMode === 'escape-rooms'}
@@ -617,51 +676,6 @@ export function LandingHome({
                   <CheckCircle2 className="h-4 w-4 text-amber-600" aria-hidden="true" />
                 )}
                 <span>{selectedMode === 'escape-rooms' ? 'Selected' : 'Choose'}</span>
-              </span>
-            </div>
-          </button>
-
-          {/* Activity 3: Oral Exam: Read Aloud Studio */}
-          <button
-            type="button"
-            aria-pressed={selectedMode === 'practice'}
-            onClick={() => setSelectedMode('practice')}
-            className={`group text-left rounded-3xl border p-5 transition-all duration-200 hover:-translate-y-0.5 active:scale-[0.99] cursor-pointer focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-sky-600 flex flex-col justify-between gap-4 ${
-              selectedMode === 'practice'
-                ? 'border-sky-500 bg-gradient-to-br from-sky-50/90 via-white to-sky-100/60 ring-2 ring-sky-500/25 shadow-md'
-                : 'border-sky-200/80 bg-white/95 shadow-sm hover:border-sky-300 hover:shadow-md'
-            }`}
-          >
-            <div className="flex flex-col-reverse xl:flex-row xl:items-center xl:justify-between gap-3">
-              <div className="space-y-1.5">
-                <span className="inline-flex items-center gap-1 rounded-md border border-sky-200 bg-sky-50 px-2.5 py-0.5 text-[11px] font-bold text-sky-800">
-                  🎙️ Reading &amp; Speaking Practice
-                </span>
-                <h3 className="font-display text-xl font-bold text-slate-900 leading-snug">
-                  Read Aloud Studio
-                </h3>
-                <p className="text-sm leading-relaxed text-slate-600">
-                  Read stories, speeches, oral passages, or your own writing aloud with instant pronunciation and pacing feedback.
-                </p>
-              </div>
-              <div className="self-start xl:self-center transition-transform duration-200 group-hover:scale-105">
-                <MicrophoneSoundwavesSvg />
-              </div>
-            </div>
-
-            <div className="flex flex-wrap items-center justify-between gap-3 border-t border-sky-200/60 pt-3">
-              <span className="text-xs font-medium text-slate-500">
-                3 HK passages · Custom text
-              </span>
-              <span
-                className={`inline-flex items-center gap-1.5 text-xs font-bold whitespace-nowrap shrink-0 ${
-                  selectedMode === 'practice' ? 'text-sky-700' : 'text-slate-500'
-                }`}
-              >
-                {selectedMode === 'practice' && (
-                  <CheckCircle2 className="h-4 w-4 text-sky-600" aria-hidden="true" />
-                )}
-                <span>{selectedMode === 'practice' ? 'Selected' : 'Choose'}</span>
               </span>
             </div>
           </button>

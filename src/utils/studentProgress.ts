@@ -1040,6 +1040,63 @@ export function recordEscapeLockUnlock(
   };
 }
 
+export function clearCurrentStudentSessionProgress(options: {
+  keepSavedLists: boolean;
+}): {
+  savedDictations: SavedDictation[];
+  savedReadAlouds: SavedReadAloud[];
+} {
+  if (typeof window !== 'undefined') {
+    try {
+      window.localStorage.removeItem(ATTEMPT_HISTORY_KEY);
+      window.localStorage.removeItem(GAMIFICATION_STORAGE_KEY);
+    } catch {
+      // Ignore storage removal errors
+    }
+  }
+
+  if (!options.keepSavedLists) {
+    if (typeof window !== 'undefined') {
+      try {
+        window.localStorage.removeItem(SAVED_DICTATIONS_KEY);
+        window.localStorage.removeItem(SAVED_READ_ALOUDS_KEY);
+      } catch {
+        // Ignore storage removal errors
+      }
+    }
+    return {
+      savedDictations: [],
+      savedReadAlouds: [],
+    };
+  }
+
+  const resetDictations = loadSavedDictations().map((item) => ({
+    id: item.id,
+    title: item.title,
+    level: item.level,
+    mode: item.mode,
+    text: item.text,
+    createdAt: item.createdAt,
+    updatedAt: item.updatedAt,
+    attemptCount: 0,
+  }));
+
+  const resetReadAlouds = loadSavedReadAlouds().map((item) => ({
+    id: item.id,
+    level: item.level,
+    title: item.title,
+    text: item.text,
+    createdAt: item.createdAt,
+    updatedAt: item.updatedAt,
+    attemptCount: 0,
+  }));
+
+  return {
+    savedDictations: saveSavedDictations(resetDictations),
+    savedReadAlouds: saveSavedReadAlouds(resetReadAlouds),
+  };
+}
+
 export function clearStudentProgressStorage(): void {
   if (typeof window === 'undefined') return;
   try {

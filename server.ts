@@ -3524,8 +3524,8 @@ async function createServer() {
       const vite = await createViteServer({
         server: {
           middlewareMode: true,
-          hmr: disableHmr ? false : true,
-          ws: disableHmr ? false : { server: httpServer },
+          hmr: disableHmr ? false : { server: httpServer },
+          watch: disableHmr ? null : {},
         },
         appType: 'spa',
       });

@@ -16,6 +16,7 @@ import {
   Sparkles,
   Star,
   Trash2,
+  UserPlus,
   X,
 } from 'lucide-react';
 import { ClassCodeGate } from './components/ClassCodeGate';
@@ -24,8 +25,9 @@ import { EscapeRoomHub } from './components/EscapeRoomHub';
 import { EscapeRoomMission } from './components/EscapeRoomMission';
 import { LandingHome } from './components/LandingHome';
 import { MyProgressModal } from './components/MyProgressModal';
+import { NextStudentModal } from './components/NextStudentModal';
 import { PracticeGuideModal } from './components/PracticeGuideModal';
-import { ReadAloudStudio } from './components/ReadAloudStudio';
+import { ReadAloudStudio, type SpeakingStudioTab } from './components/ReadAloudStudio';
 import { DataPrivacyModal } from './components/DataPrivacyModal';
 import { ResetDataModal } from './components/ResetDataModal';
 import { ESCAPE_ROOMS } from './data/escapeRooms';
@@ -49,6 +51,7 @@ import {
 import {
   LEVEL_STORAGE_KEY,
   clearAllBrowserData,
+  clearEscapeRoomProgressStorage,
   getDefaultRoomProgress,
   getRoomProgress,
   loadEscapeRoomProgress,
@@ -59,6 +62,7 @@ import {
 import { compressImageToJpeg } from './utils/imageCompress';
 import {
   appendAttemptHistory,
+  clearCurrentStudentSessionProgress,
   deleteSavedDictation,
   deleteSavedReadAloud,
   getDefaultGamificationState,
@@ -161,7 +165,9 @@ export default function App() {
     return PASSAGES.find((p) => p.level === lvl)?.id ?? 'p3-1';
   });
   const [practicePhase, setPracticePhase] = useState<PracticePhase>('idle');
+  const [studioTab, setStudioTab] = useState<SpeakingStudioTab>('passages');
   const [practiceResetSignal, setPracticeResetSignal] = useState<number>(0);
+  const [sessionResetKey, setSessionResetKey] = useState<number>(0);
 
   // Escape Rooms state
   const [activeEscapeRoomId, setActiveEscapeRoomId] = useState<string | null>(null);
@@ -182,6 +188,7 @@ export default function App() {
   const [myProgressOpen, setMyProgressOpen] = useState<boolean>(false);
   const [privacyModalOpen, setPrivacyModalOpen] = useState<boolean>(false);
   const [resetModalOpen, setResetModalOpen] = useState<boolean>(false);
+  const [nextStudentModalOpen, setNextStudentModalOpen] = useState<boolean>(false);
   const [resetNotice, setResetNotice] = useState<string | null>(null);
   const [savedDictations, setSavedDictations] = useState<SavedDictation[]>(() =>
     loadSavedDictations(),
@@ -749,6 +756,8 @@ export default function App() {
     stopSpeaking();
     if (view === 'home') {
       setActiveEscapeRoomId(null);
+    } else {
+      setResetNotice(null);
     }
     setAppView(view);
   };
@@ -787,6 +796,7 @@ export default function App() {
   };
 
   const handlePassageChange = (passageId: string) => {
+    setStudioTab('passages');
     setSelectedPassageId(passageId);
     setPracticeResetSignal((n) => n + 1);
   };
@@ -1121,13 +1131,79 @@ export default function App() {
       setCustomComposerOpen(false);
       setEditingCustomId(null);
       setActiveEscapeRoomId(null);
+      setStudioTab('passages');
       setPracticeResetSignal((n) => n + 1);
     },
     [voices],
   );
 
+  const handleConfirmNextStudent = useCallback(
+    (keepCustomLists: boolean) => {
+      stopSpeaking();
+      if (customExtractControllerRef.current) {
+        customExtractControllerRef.current.abort();
+        customExtractControllerRef.current = null;
+      }
+      resetProofreadState();
+
+      clearEscapeRoomProgressStorage();
+      escapeProgressRef.current = {};
+      setEscapeProgress({});
+
+      const clearedLists = clearCurrentStudentSessionProgress({
+        keepSavedLists: keepCustomLists,
+      });
+      setSavedDictations(clearedLists.savedDictations);
+      setSavedReadAlouds(clearedLists.savedReadAlouds);
+      setAttemptHistory([]);
+
+      const resetGam = getDefaultGamificationState();
+      gamificationRef.current = resetGam;
+      setGamification(resetGam);
+
+      setDictationDraft(null);
+      setTransientCustomPassage(null);
+      setCustomComposerOpen(false);
+      setEditingCustomId(null);
+      setCustomTitle('');
+      setCustomText('');
+      setCustomExtractLoading(false);
+      setCustomExtractError(null);
+      setCustomExtractNotice(null);
+      setPracticePhase('idle');
+      setStudioTab('passages');
+
+      const firstBuiltIn = PASSAGES.find((p) => p.level === selectedLevel) ?? PASSAGES[0];
+      if (firstBuiltIn) {
+        setSelectedPassageId(firstBuiltIn.id);
+      }
+
+      setActiveEscapeRoomId(null);
+      setGuideOpen(false);
+      setMyProgressOpen(false);
+      setPrivacyModalOpen(false);
+      setResetModalOpen(false);
+      setNextStudentModalOpen(false);
+
+      setPracticeResetSignal((n) => n + 1);
+      setSessionResetKey((n) => n + 1);
+      setAppView('home');
+      setResetNotice(
+        keepCustomLists
+          ? "Ready for the next student! Previous student work and scores were cleared, while teacher's custom lists and class access stay ready."
+          : 'Ready for the next student! Previous student work, scores, and custom lists were cleared. Class access stays unlocked.',
+      );
+    },
+    [resetProofreadState, selectedLevel],
+  );
+
   const handleClearAllBrowserData = useCallback(() => {
     stopSpeaking();
+    if (customExtractControllerRef.current) {
+      customExtractControllerRef.current.abort();
+      customExtractControllerRef.current = null;
+    }
+    resetProofreadState();
     clearAllBrowserData();
     escapeProgressRef.current = {};
     setEscapeProgress({});
@@ -1143,13 +1219,19 @@ export default function App() {
     setEditingCustomId(null);
     setCustomTitle('');
     setCustomText('');
+    setCustomExtractLoading(false);
+    setCustomExtractError(null);
+    setCustomExtractNotice(null);
+    setPracticePhase('idle');
+    setStudioTab('passages');
     setSelectedLevel('P3');
     setSelectedPassageId(PASSAGES.find((p) => p.level === 'P3')?.id ?? 'p3-1');
     setSelectedVoiceId(DEFAULT_VOICE_OPTIONS[0].id);
     setActiveEscapeRoomId(null);
     setPracticeResetSignal((n) => n + 1);
+    setSessionResetKey((n) => n + 1);
     setResetNotice('All stored progress and settings have been erased from this browser.');
-  }, []);
+  }, [resetProofreadState]);
 
   const handleLaunchSavedFromProgress = useCallback(
     (item: SavedDictation, openInEditor: boolean) => {
@@ -1193,6 +1275,7 @@ export default function App() {
     setEditingCustomId(null);
     setSelectedPassageId(item.id);
     setActiveEscapeRoomId(null);
+    setStudioTab('passages');
     setPracticeResetSignal((n) => n + 1);
     setMyProgressOpen(false);
     setAppView('practice');
@@ -1303,8 +1386,8 @@ export default function App() {
               })}
             </div>
 
-            {/* Right: Toggle between Practice & Escape Rooms + My Progress + Lock / Switch Class Code */}
-            <div className="flex items-center gap-2 shrink-0">
+            {/* Right: Toggle between Practice & Escape Rooms + My Progress + Next Student + Lock / Switch Class Code */}
+            <div className="flex flex-wrap items-center gap-2 shrink-0">
               <div
                 className="inline-flex items-center gap-1 rounded-xl bg-slate-100 p-1 shrink-0"
                 role="group"
@@ -1323,6 +1406,17 @@ export default function App() {
                 </button>
                 <button
                   type="button"
+                  onClick={() => handleSwitchView('practice')}
+                  className={`rounded-lg px-3 py-1 text-xs font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer focus-visible:outline-2 focus-visible:outline-sky-600 ${
+                    appView === 'practice'
+                      ? 'bg-sky-600 text-white shadow-xs'
+                      : 'text-slate-600 hover:text-slate-900'
+                  }`}
+                >
+                  Speaking Studio
+                </button>
+                <button
+                  type="button"
                   onClick={() => handleSwitchView('escape-rooms')}
                   className={`rounded-lg px-3 py-1 text-xs font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer focus-visible:outline-2 focus-visible:outline-amber-600 ${
                     appView === 'escape-rooms'
@@ -1331,17 +1425,6 @@ export default function App() {
                   }`}
                 >
                   Escape Rooms
-                </button>
-                <button
-                  type="button"
-                  onClick={() => handleSwitchView('practice')}
-                  className={`rounded-lg px-3 py-1 text-xs font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer focus-visible:outline-2 focus-visible:outline-sky-600 ${
-                    appView === 'practice'
-                      ? 'bg-sky-600 text-white shadow-xs'
-                      : 'text-slate-600 hover:text-slate-900'
-                  }`}
-                >
-                  Read Aloud
                 </button>
               </div>
 
@@ -1368,6 +1451,16 @@ export default function App() {
                 <span className="inline-flex min-w-4 items-center justify-center rounded bg-white px-1 py-0.5 text-[10px] font-bold text-sky-800 tabular-nums">
                   {progressBadgeCount}
                 </span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => setNextStudentModalOpen(true)}
+                title="Clear current student work for the next student"
+                className="inline-flex items-center gap-1.5 rounded-lg border border-amber-300 bg-amber-50/90 px-2.5 py-1.5 text-xs font-bold text-amber-900 transition-colors hover:bg-amber-100 whitespace-nowrap shrink-0 cursor-pointer focus-visible:outline-2 focus-visible:outline-amber-600"
+              >
+                <UserPlus className="h-3.5 w-3.5 text-amber-700 shrink-0" aria-hidden="true" />
+                <span>Next Student</span>
               </button>
 
               <button
@@ -1407,6 +1500,7 @@ export default function App() {
 
         {appView === 'home' ? (
           <LandingHome
+            key={`home-${sessionResetKey}`}
             selectedLevel={selectedLevel}
             onSelectLevel={handleLevelChange}
             progressMap={escapeProgress}
@@ -1421,9 +1515,11 @@ export default function App() {
             onStartDictation={() => handleSwitchView('dictation')}
             onOpenGuide={() => setGuideOpen(true)}
             onOpenPrivacyBackup={() => setPrivacyModalOpen(true)}
+            onRequestNextStudent={() => setNextStudentModalOpen(true)}
           />
         ) : appView === 'dictation' ? (
           <DictationCoach
+            key={`dictation-${sessionResetKey}`}
             selectedLevel={selectedLevel}
             serverStatus={serverStatus}
             voices={voices}
@@ -1440,39 +1536,30 @@ export default function App() {
           />
         ) : appView === 'practice' ? (
           <>
-            {/* Practice Passage Selector Toolbar */}
-            <section
-              id="passages"
-              className="rounded-2xl border border-slate-200 bg-white p-5 sm:p-6 shadow-sm space-y-5"
-            >
+            {/* Speaking Studio Mode Header (Adapts subtitle to active tab) */}
+            <section className="rounded-2xl border border-slate-200 bg-white px-5 py-4 sm:px-6 sm:py-5 shadow-sm">
               <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
                 <div>
                   <h1 className="font-display text-2xl sm:text-3xl font-bold text-slate-900 text-balance">
-                    Read Aloud &amp; Speaking Studio
+                    Speaking Studio
                   </h1>
                   <p className="mt-1 text-sm text-slate-600">
-                    {LEVEL_INFO[selectedLevel].fullName}
-                    <span className="mx-2 text-slate-300" aria-hidden="true">·</span>
-                    <span>{LEVEL_INFO[selectedLevel].guidance}</span>
+                    {studioTab === 'dialogues' ? (
+                      'Everyday HK conversations — listen to your partner, swap roles, and record your turn.'
+                    ) : studioTab === 'debate' ? (
+                      'Build persuasive arguments — practise model speeches, sentence frames, or bullet cues.'
+                    ) : (
+                      <>
+                        {LEVEL_INFO[selectedLevel].fullName}
+                        <span className="mx-2 text-slate-300" aria-hidden="true">·</span>
+                        <span>{LEVEL_INFO[selectedLevel].guidance}</span>
+                      </>
+                    )}
                   </p>
                 </div>
 
-                <div className="flex flex-wrap items-center gap-2 shrink-0 self-start sm:self-auto">
-                  <button
-                    type="button"
-                    onClick={handleOpenNewCustomPassage}
-                    aria-expanded={customComposerOpen}
-                    className={`inline-flex items-center gap-1.5 rounded-lg border px-3.5 py-2 text-xs font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer focus-visible:outline-2 focus-visible:outline-sky-600 ${
-                      customComposerOpen
-                        ? 'border-sky-600 bg-sky-600 text-white hover:bg-sky-700'
-                        : 'border-sky-300 bg-sky-50 text-sky-800 hover:bg-sky-100'
-                    }`}
-                  >
-                    <Plus className="h-3.5 w-3.5" aria-hidden="true" />
-                    <span>Custom Passage</span>
-                  </button>
-
-                  {practicePhase !== 'idle' && (
+                {practicePhase !== 'idle' && (
+                  <div className="flex flex-wrap items-center gap-2 shrink-0 self-start sm:self-auto">
                     <button
                       type="button"
                       onClick={() => setPracticeResetSignal((n) => n + 1)}
@@ -1481,12 +1568,59 @@ export default function App() {
                       <RotateCcw className="h-3.5 w-3.5" aria-hidden="true" />
                       Reset Practice
                     </button>
-                  )}
-                </div>
+                  </div>
+                )}
               </div>
+            </section>
 
-              {/* Built-in Passages (Passages 1-3) */}
-              <div className="grid grid-cols-1 gap-3 md:grid-cols-3 pt-1 border-t border-slate-100">
+            <ReadAloudStudio
+              key={`practice-${sessionResetKey}`}
+              passage={activePassage}
+              serverStatus={serverStatus}
+              onServerStatusChange={setServerStatus}
+              voices={voices}
+              selectedVoiceId={selectedVoiceId}
+              onVoiceChange={handleVoiceChange}
+              onPhaseChange={setPracticePhase}
+              onEvaluationComplete={handleReadAloudEvaluationComplete}
+              studioTab={studioTab}
+              onStudioTabChange={setStudioTab}
+              resetSignal={practiceResetSignal}
+              streakDays={effectiveStreak}
+              passagesSelectorContent={
+                <section
+                  id="passages"
+                  className="rounded-2xl border border-slate-200 bg-white p-5 sm:p-6 shadow-sm space-y-5"
+                >
+                  <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+                    <div>
+                      <h2 className="font-display text-lg sm:text-xl font-bold text-slate-900">
+                        Choose a Passage
+                      </h2>
+                      <p className="mt-0.5 text-xs text-slate-500">
+                        Pick one of the 3 {selectedLevel} passages below or add your own custom reading text.
+                      </p>
+                    </div>
+
+                    <div className="flex flex-wrap items-center gap-2 shrink-0 self-start sm:self-auto">
+                      <button
+                        type="button"
+                        onClick={handleOpenNewCustomPassage}
+                        aria-expanded={customComposerOpen}
+                        className={`inline-flex items-center gap-1.5 rounded-lg border px-3.5 py-2 text-xs font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer focus-visible:outline-2 focus-visible:outline-sky-600 ${
+                          customComposerOpen
+                            ? 'border-sky-600 bg-sky-600 text-white hover:bg-sky-700'
+                            : 'border-sky-300 bg-sky-50 text-sky-800 hover:bg-sky-100'
+                        }`}
+                      >
+                        <Plus className="h-3.5 w-3.5" aria-hidden="true" />
+                        <span>Custom Passage</span>
+                      </button>
+                    </div>
+                  </div>
+
+                  {/* Built-in Passages (Passages 1-3) */}
+                  <div className="grid grid-cols-1 gap-3 md:grid-cols-3 pt-1 border-t border-slate-100">
                 {levelPassages.map((passage) => {
                   const isSelected = passage.id === activePassage.id;
                   return (
@@ -1952,22 +2086,12 @@ export default function App() {
                 </div>
               )}
             </section>
-
-            <ReadAloudStudio
-              passage={activePassage}
-              serverStatus={serverStatus}
-              onServerStatusChange={setServerStatus}
-              voices={voices}
-              selectedVoiceId={selectedVoiceId}
-              onVoiceChange={handleVoiceChange}
-              onPhaseChange={setPracticePhase}
-              onEvaluationComplete={handleReadAloudEvaluationComplete}
-              resetSignal={practiceResetSignal}
-              streakDays={effectiveStreak}
+              }
             />
           </>
         ) : activeEscapeRoom ? (
           <EscapeRoomMission
+            key={`escape-mission-${sessionResetKey}`}
             room={activeEscapeRoom}
             progress={getRoomProgress(escapeProgress, activeEscapeRoom.id)}
             serverStatus={serverStatus}
@@ -1988,6 +2112,7 @@ export default function App() {
           />
         ) : (
           <EscapeRoomHub
+            key={`escape-hub-${sessionResetKey}`}
             selectedLevel={selectedLevel}
             progressMap={escapeProgress}
             onEnterRoom={handleEnterRoom}
@@ -2001,7 +2126,7 @@ export default function App() {
       <footer className="border-t border-slate-200/80 bg-white/90 mt-8">
         <div className="mx-auto flex max-w-6xl flex-col sm:flex-row items-center justify-between gap-2 px-4 sm:px-6 py-3 text-xs text-slate-500">
           <div className="flex flex-wrap items-center justify-center sm:justify-start gap-3">
-            <span>SpeakQuest HK · HK Primary (P1–P6) Weekly Dictation, Oral Exam &amp; Speaking Studio</span>
+            <span>SpeakQuest HK · HK Primary (P1–P6) Weekly Dictation, Speaking Studio &amp; Oral Exam</span>
             <span className="text-slate-300" aria-hidden="true">·</span>
             <button
               type="button"
@@ -2088,6 +2213,13 @@ export default function App() {
         open={resetModalOpen}
         onClose={() => setResetModalOpen(false)}
         onConfirmReset={handleClearAllBrowserData}
+      />
+      <NextStudentModal
+        open={nextStudentModalOpen}
+        savedDictationsCount={savedDictations.length}
+        savedReadAloudsCount={savedReadAlouds.length}
+        onClose={() => setNextStudentModalOpen(false)}
+        onConfirmNextStudent={handleConfirmNextStudent}
       />
       {reauthOpen && (
         <div

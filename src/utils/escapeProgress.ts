@@ -474,6 +474,15 @@ export function parsePortableBackupFile(rawText: string): {
   };
 }
 
+export function clearEscapeRoomProgressStorage(): void {
+  if (typeof window === 'undefined') return;
+  try {
+    window.localStorage.removeItem(ESCAPE_STORAGE_KEY);
+  } catch {
+    // Ignore storage removal errors
+  }
+}
+
 export function clearAllBrowserData(): void {
   if (typeof window === 'undefined') return;
   try {

@@ -4,16 +4,22 @@ import {
   ArrowLeft,
   ArrowLeftRight,
   BookOpen,
+  Check,
   CheckCircle2,
   ChevronDown,
   ChevronUp,
   Clock,
+  Eye,
+  EyeOff,
+  Lightbulb,
   Loader2,
   MessageSquare,
   Mic,
   Pause,
+  PenLine,
   Play,
   RotateCcw,
+  Scale,
   Send,
   SkipForward,
   Sparkles,
@@ -21,6 +27,15 @@ import {
   Users,
   Volume2,
 } from 'lucide-react';
+import {
+  DEBATE_LEVELS,
+  getDebatesForLevel,
+  isDebateLevel,
+  type DebateDifficulty,
+  type DebateLevel,
+  type DebateSide,
+  type DebateTopic,
+} from '../data/debates';
 import {
   getDialoguesForLevel,
   type DialogueSpeaker,
@@ -39,6 +54,43 @@ import { SpeechAnalysisMeter } from './SpeechAnalysisMeter';
 
 const DEFAULT_PREP_SECONDS = 60;
 const MAX_RECORD_SECONDS = 120;
+
+type DebateQuickCheckCategory = 'spelling' | 'grammar' | 'punctuation' | 'ending';
+
+interface DebateQuickCheckHighlight {
+  id: string;
+  original: string;
+  suggestion: string;
+  reason: string;
+  category: DebateQuickCheckCategory;
+}
+
+interface DebateQuickCheckResult {
+  encouragement: string;
+  highlights: DebateQuickCheckHighlight[];
+}
+
+const DEBATE_QUICK_CHECK_META: Record<
+  DebateQuickCheckCategory,
+  { label: string; badgeClass: string }
+> = {
+  spelling: {
+    label: 'Spelling',
+    badgeClass: 'border-rose-200 bg-rose-50 text-rose-800',
+  },
+  ending: {
+    label: 'Ending (-ed/-s)',
+    badgeClass: 'border-amber-200 bg-amber-50 text-amber-900',
+  },
+  punctuation: {
+    label: 'Punctuation Pause',
+    badgeClass: 'border-sky-200 bg-sky-50 text-sky-900',
+  },
+  grammar: {
+    label: 'Grammar Tip',
+    badgeClass: 'border-indigo-200 bg-indigo-50 text-indigo-900',
+  },
+};
 
 function ReadAloudStorybookSvg() {
   return (
@@ -305,6 +357,8 @@ export function normalizeClientAudioMimeType(rawMime: string): string {
   return 'audio/webm';
 }
 
+export type SpeakingStudioTab = 'passages' | 'dialogues' | 'debate';
+
 interface ReadAloudStudioProps {
   passage: Passage;
   serverStatus: 'warming' | 'ready' | 'error';
@@ -324,6 +378,9 @@ interface ReadAloudStudioProps {
     },
   ) => ReactNode;
   asideTopContent?: ReactNode;
+  passagesSelectorContent?: ReactNode;
+  studioTab?: SpeakingStudioTab;
+  onStudioTabChange?: (tab: SpeakingStudioTab) => void;
   showHarbourIllustration?: boolean;
   resetSignal?: number;
   streakDays?: number;
@@ -341,11 +398,15 @@ export function ReadAloudStudio({
   collapseResultsByDefault = false,
   renderResultsTopBanner,
   asideTopContent,
+  passagesSelectorContent,
+  studioTab: controlledStudioTab,
+  onStudioTabChange,
   showHarbourIllustration = true,
   resetSignal = 0,
   streakDays = 1,
 }: ReadAloudStudioProps) {
   const [phase, setPhase] = useState<PracticePhase>('idle');
+  const audioControlsLocked = phase === 'recording' || phase === 'grading';
   const [showFullAssessment, setShowFullAssessment] = useState<boolean>(false);
   const [prepDuration, setPrepDuration] = useState<number>(DEFAULT_PREP_SECONDS);
   const [prepTotalSeconds, setPrepTotalSeconds] = useState<number>(DEFAULT_PREP_SECONDS);
@@ -364,7 +425,17 @@ export function ReadAloudStudio({
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [errorDetails, setErrorDetails] = useState<string | null>(null);
 
-  const [studioTab, setStudioTab] = useState<'passages' | 'dialogues'>('passages');
+  const [internalStudioTab, setInternalStudioTab] = useState<SpeakingStudioTab>('passages');
+  const studioTab = controlledStudioTab ?? internalStudioTab;
+  const setStudioTab = useCallback(
+    (nextTab: SpeakingStudioTab) => {
+      if (controlledStudioTab === undefined) {
+        setInternalStudioTab(nextTab);
+      }
+      onStudioTabChange?.(nextTab);
+    },
+    [controlledStudioTab, onStudioTabChange],
+  );
   const [twistersOpen, setTwistersOpen] = useState<boolean>(() => !collapseResultsByDefault);
   const [activeTwister, setActiveTwister] = useState<TongueTwister | null>(null);
   const [loadingTwisterKey, setLoadingTwisterKey] = useState<string | null>(null);
@@ -378,18 +449,45 @@ export function ReadAloudStudio({
   const [dialoguePlayingTurnId, setDialoguePlayingTurnId] = useState<string | null>(null);
   const [isPlayingFullConversation, setIsPlayingFullConversation] = useState<boolean>(false);
 
+  const initialDebateLevel: DebateLevel = isDebateLevel(passage.level) ? passage.level : 'P4';
+  const [debateLevel, setDebateLevel] = useState<DebateLevel>(initialDebateLevel);
+  const [selectedDebateId, setSelectedDebateId] = useState<string>(
+    () => getDebatesForLevel(initialDebateLevel)[0]?.id ?? 'deb-p4-1',
+  );
+  const [debateSide, setDebateSide] = useState<DebateSide>('for');
+  const [debateDifficulty, setDebateDifficulty] = useState<DebateDifficulty>('easy');
+  const [mediumDraft, setMediumDraft] = useState<string>(
+    () => getDebatesForLevel(initialDebateLevel)[0]?.forSide.medium.frames.join('\n') ?? '',
+  );
+  const [hardNotes, setHardNotes] = useState<string>('');
+  const [hardScoreMode, setHardScoreMode] = useState<'notes' | 'sample'>('sample');
+  const [showMediumExample, setShowMediumExample] = useState<boolean>(false);
+  const [showHardSample, setShowHardSample] = useState<boolean>(false);
+  const [debateTtsLoadingKey, setDebateTtsLoadingKey] = useState<string | null>(null);
+  const [debateTtsPlayingKey, setDebateTtsPlayingKey] = useState<string | null>(null);
+  const [debateCheckLoading, setDebateCheckLoading] = useState<boolean>(false);
+  const [debateCheckError, setDebateCheckError] = useState<string | null>(null);
+  const [debateCheckResult, setDebateCheckResult] = useState<DebateQuickCheckResult | null>(null);
+  const [appliedDebateHighlightIds, setAppliedDebateHighlightIds] = useState<string[]>([]);
+  const [ignoredDebateHighlightIds, setIgnoredDebateHighlightIds] = useState<string[]>([]);
+
   const mediaRecorderRef = useRef<MediaRecorder | null>(null);
   const audioChunksRef = useRef<Blob[]>([]);
   const streamRef = useRef<MediaStream | null>(null);
   const recordedAudioUrlRef = useRef<string | null>(null);
   const recordingEpochRef = useRef<number>(0);
   const gradingControllerRef = useRef<AbortController | null>(null);
+  const debateCheckControllerRef = useRef<AbortController | null>(null);
   const mountedRef = useRef<boolean>(true);
   const twisterPlaybackIdRef = useRef<number>(0);
   const dialoguePlayRunIdRef = useRef<number>(0);
+  const debatePlaybackIdRef = useRef<number>(0);
   const pendingDialogueTurnResolveRef = useRef<(() => void) | null>(null);
   const suppressNextStopResetRef = useRef<boolean>(false);
   const autoSubmitOnStopRef = useRef<boolean>(false);
+  const mediumTextareaRef = useRef<HTMLTextAreaElement | null>(null);
+  const mediumCursorPlacedRef = useRef<boolean>(false);
+  const debateReviewAudioRef = useRef<HTMLAudioElement | null>(null);
   const prevPassageLevelRef = useRef(passage.level);
   const prevPassageIdRef = useRef(passage.id);
   const prevResetSignalRef = useRef(resetSignal);
@@ -419,7 +517,48 @@ export function ReadAloudStudio({
       : activeDialogue.roleA
     : 'Partner';
 
+  const levelDebates = useMemo(() => getDebatesForLevel(debateLevel), [debateLevel]);
+  const activeDebate: DebateTopic | null = useMemo(
+    () => levelDebates.find((d) => d.id === selectedDebateId) ?? levelDebates[0] ?? null,
+    [levelDebates, selectedDebateId],
+  );
+  const activeDebateSide = useMemo(
+    () =>
+      activeDebate
+        ? debateSide === 'for'
+          ? activeDebate.forSide
+          : activeDebate.againstSide
+        : null,
+    [activeDebate, debateSide],
+  );
+
   const effectivePassage: Passage = useMemo(() => {
+    if (studioTab === 'debate' && activeDebate && activeDebateSide) {
+      const difficultyLabel =
+        debateDifficulty === 'easy'
+          ? 'Easy Model'
+          : debateDifficulty === 'medium'
+            ? 'Guided Draft'
+            : 'Bullet Cues';
+      const targetDebateText =
+        debateDifficulty === 'easy'
+          ? activeDebateSide.easy.modelSpeech
+          : debateDifficulty === 'medium'
+            ? (mediumDraft.trim() || activeDebateSide.medium.exampleSpeech).slice(0, 1500)
+            : (hardScoreMode === 'notes' && hardNotes.trim()
+                ? hardNotes.trim()
+                : activeDebateSide.hard.exampleSpeech
+              ).slice(0, 1500);
+      return {
+        id: `${activeDebate.id}-${debateSide}-${debateDifficulty}`,
+        level: activeDebate.level,
+        number: activeDebate.number,
+        title: `Debate (${debateSide === 'for' ? 'For' : 'Against'} · ${difficultyLabel}): ${activeDebate.motion}`,
+        topic: `KS2 Debate · ${activeDebate.category}`,
+        text: targetDebateText,
+        focusSkill: activeDebateSide.focusSkill,
+      };
+    }
     if (studioTab === 'dialogues' && activeDialogue) {
       return {
         id: `${activeDialogue.id}-${dialogueUserRole}`,
@@ -442,11 +581,18 @@ export function ReadAloudStudio({
       focusSkill: activeTwister.tip,
     };
   }, [
+    activeDebate,
+    activeDebateSide,
     activeDialogue,
     activeTwister,
+    debateDifficulty,
+    debateSide,
     dialogueUserExpectedText,
     dialogueUserRole,
     dialogueUserRoleLabel,
+    hardNotes,
+    hardScoreMode,
+    mediumDraft,
     passage,
     studioTab,
   ]);
@@ -542,6 +688,19 @@ export function ReadAloudStudio({
       if (firstDlg) {
         setSelectedDialogueId(firstDlg.id);
       }
+      if (isDebateLevel(passage.level)) {
+        const firstDeb = getDebatesForLevel(passage.level)[0];
+        setDebateLevel(passage.level);
+        if (firstDeb) {
+          setSelectedDebateId(firstDeb.id);
+          const nextSide = debateSide === 'for' ? firstDeb.forSide : firstDeb.againstSide;
+          setMediumDraft(nextSide.medium.frames.join('\n'));
+        }
+        setHardNotes('');
+        setShowHardSample(false);
+        setShowMediumExample(false);
+        mediumCursorPlacedRef.current = false;
+      }
       setActiveTwister(null);
       resetSession('idle');
     } else if (passageChanged) {
@@ -563,11 +722,14 @@ export function ReadAloudStudio({
       }
       twisterPlaybackIdRef.current += 1;
       dialoguePlayRunIdRef.current += 1;
+      debatePlaybackIdRef.current += 1;
       setLoadingTwisterKey(null);
       setPlayingTwisterKey(null);
       setDialogueLoadingTurnId(null);
       setDialoguePlayingTurnId(null);
       setIsPlayingFullConversation(false);
+      setDebateTtsLoadingKey(null);
+      setDebateTtsPlayingKey(null);
       if (pendingDialogueTurnResolveRef.current) {
         const resolve = pendingDialogueTurnResolveRef.current;
         pendingDialogueTurnResolveRef.current = null;
@@ -585,6 +747,10 @@ export function ReadAloudStudio({
       if (gradingControllerRef.current) {
         gradingControllerRef.current.abort();
         gradingControllerRef.current = null;
+      }
+      if (debateCheckControllerRef.current) {
+        debateCheckControllerRef.current.abort();
+        debateCheckControllerRef.current = null;
       }
       stopSpeaking();
       const recorder = mediaRecorderRef.current;
@@ -884,15 +1050,28 @@ export function ReadAloudStudio({
     }
   }, [activeDialogue, getVoiceForSpeaker, isPlayingFullConversation, selectedVoiceId]);
 
+  const resetDebateQuickCheck = useCallback(() => {
+    if (debateCheckControllerRef.current) {
+      debateCheckControllerRef.current.abort();
+      debateCheckControllerRef.current = null;
+    }
+    setDebateCheckLoading(false);
+    setDebateCheckError(null);
+    setDebateCheckResult(null);
+    setAppliedDebateHighlightIds([]);
+    setIgnoredDebateHighlightIds([]);
+  }, []);
+
   const handleSwitchStudioTab = useCallback(
-    (nextTab: 'passages' | 'dialogues') => {
+    (nextTab: SpeakingStudioTab) => {
       if (nextTab === studioTab) return;
       stopSpeaking();
       setActiveTwister(null);
+      resetDebateQuickCheck();
       setStudioTab(nextTab);
       resetSession('idle');
     },
-    [resetSession, studioTab],
+    [resetDebateQuickCheck, resetSession, setStudioTab, studioTab],
   );
 
   const handleSelectDialogue = useCallback(
@@ -911,9 +1090,294 @@ export function ReadAloudStudio({
     resetSession('idle');
   }, [resetSession]);
 
+  const syncDraftForTopicAndSide = useCallback(
+    (topic: DebateTopic | undefined, side: DebateSide) => {
+      if (!topic) return;
+      const sideContent = side === 'for' ? topic.forSide : topic.againstSide;
+      setMediumDraft(sideContent.medium.frames.join('\n'));
+      setHardNotes('');
+      setHardScoreMode('sample');
+      setShowMediumExample(false);
+      setShowHardSample(false);
+      mediumCursorPlacedRef.current = false;
+      resetDebateQuickCheck();
+    },
+    [resetDebateQuickCheck],
+  );
+
+  const handleSelectDebateLevel = useCallback(
+    (nextLevel: DebateLevel) => {
+      if (nextLevel === debateLevel && phase === 'idle') return;
+      stopSpeaking();
+      const topics = getDebatesForLevel(nextLevel);
+      const firstTopic = topics[0];
+      setDebateLevel(nextLevel);
+      if (firstTopic) {
+        setSelectedDebateId(firstTopic.id);
+        syncDraftForTopicAndSide(firstTopic, debateSide);
+      }
+      resetSession('idle');
+    },
+    [debateLevel, debateSide, phase, resetSession, syncDraftForTopicAndSide],
+  );
+
+  const handleSelectDebateTopic = useCallback(
+    (topic: DebateTopic) => {
+      if (topic.id === selectedDebateId && phase === 'idle') return;
+      stopSpeaking();
+      setSelectedDebateId(topic.id);
+      syncDraftForTopicAndSide(topic, debateSide);
+      resetSession('idle');
+    },
+    [debateSide, phase, resetSession, selectedDebateId, syncDraftForTopicAndSide],
+  );
+
+  const handleSelectDebateSide = useCallback(
+    (nextSide: DebateSide) => {
+      if (nextSide === debateSide && phase === 'idle') return;
+      stopSpeaking();
+      setDebateSide(nextSide);
+      if (activeDebate) {
+        syncDraftForTopicAndSide(activeDebate, nextSide);
+      }
+      resetSession('idle');
+    },
+    [activeDebate, debateSide, phase, resetSession, syncDraftForTopicAndSide],
+  );
+
+  const handleSelectDebateDifficulty = useCallback(
+    (nextDifficulty: DebateDifficulty) => {
+      if (nextDifficulty === debateDifficulty && phase === 'idle') return;
+      stopSpeaking();
+      setDebateDifficulty(nextDifficulty);
+      setShowMediumExample(false);
+      setShowHardSample(false);
+      resetDebateQuickCheck();
+      resetSession('idle');
+    },
+    [debateDifficulty, phase, resetDebateQuickCheck, resetSession],
+  );
+
+  const handlePlayDebateTts = useCallback(
+    (key: string, text: string, pace: 'slow' | 'normal') => {
+      if (!text.trim() || audioControlsLocked) return;
+      if (debateTtsPlayingKey === key || debateTtsLoadingKey === key) {
+        stopSpeaking();
+        setDebateTtsLoadingKey(null);
+        setDebateTtsPlayingKey(null);
+        return;
+      }
+
+      stopSpeaking();
+      const playbackId = ++debatePlaybackIdRef.current;
+      const voice = voices.find((v) => v.id === selectedVoiceId) ?? voices[0];
+
+      setDebateTtsLoadingKey(null);
+      setDebateTtsPlayingKey(null);
+      suppressNextStopResetRef.current = true;
+
+      void speakWithAiTts(text, {
+        voiceId: voice?.id ?? selectedVoiceId,
+        voiceKind: voice?.voiceKind ?? 'prebuilt',
+        pace,
+        onLoading: () => {
+          if (mountedRef.current && playbackId === debatePlaybackIdRef.current) {
+            setDebateTtsLoadingKey(key);
+          }
+        },
+        onStart: () => {
+          if (mountedRef.current && playbackId === debatePlaybackIdRef.current) {
+            setDebateTtsLoadingKey(null);
+            setDebateTtsPlayingKey(key);
+          }
+        },
+        onEnd: () => {
+          if (mountedRef.current && playbackId === debatePlaybackIdRef.current) {
+            setDebateTtsLoadingKey(null);
+            setDebateTtsPlayingKey(null);
+          }
+        },
+        onError: () => {
+          if (mountedRef.current && playbackId === debatePlaybackIdRef.current) {
+            setDebateTtsLoadingKey(null);
+            setDebateTtsPlayingKey(null);
+          }
+        },
+      });
+      suppressNextStopResetRef.current = false;
+    },
+    [audioControlsLocked, debateTtsLoadingKey, debateTtsPlayingKey, selectedVoiceId, voices],
+  );
+
+  const handleInsertChipIntoDraft = useCallback(
+    (chip: string) => {
+      if (audioControlsLocked) return;
+      const textarea = mediumTextareaRef.current;
+      const current = mediumDraft;
+
+      // If the student has not manually positioned a cursor yet and a blank placeholder exists, fill the next blank
+      if (!mediumCursorPlacedRef.current && current.includes('___')) {
+        const blankIndex = current.indexOf('___');
+        const nextText = (
+          current.slice(0, blankIndex) +
+          chip +
+          current.slice(blankIndex + 3)
+        ).slice(0, 1500);
+        setMediumDraft(nextText);
+        resetDebateQuickCheck();
+        requestAnimationFrame(() => {
+          if (textarea) {
+            textarea.focus();
+            const pos = Math.min(nextText.length, blankIndex + chip.length);
+            textarea.setSelectionRange(pos, pos);
+            mediumCursorPlacedRef.current = true;
+          }
+        });
+        return;
+      }
+
+      const start = textarea?.selectionStart ?? current.length;
+      const end = textarea?.selectionEnd ?? current.length;
+      const before = current.slice(0, start);
+      const after = current.slice(end);
+      const needsLeadingSpace = before.length > 0 && !/[\s\n]$/.test(before);
+      const needsTrailingSpace = after.length > 0 && !/^[\s.,!?;:\n]/.test(after);
+      const insertion = `${needsLeadingSpace ? ' ' : ''}${chip}${needsTrailingSpace ? ' ' : ''}`;
+      const nextText = (before + insertion + after).slice(0, 1500);
+      setMediumDraft(nextText);
+      resetDebateQuickCheck();
+
+      requestAnimationFrame(() => {
+        if (textarea) {
+          textarea.focus();
+          const pos = Math.min(nextText.length, before.length + insertion.length);
+          textarea.setSelectionRange(pos, pos);
+          mediumCursorPlacedRef.current = true;
+        }
+      });
+    },
+    [audioControlsLocked, mediumDraft, resetDebateQuickCheck],
+  );
+
+  const handleQuickCheckDebateDraft = useCallback(async () => {
+    const trimmed = mediumDraft.trim().slice(0, 1500);
+    if (!trimmed || !activeDebate) return;
+
+    if (debateCheckControllerRef.current) {
+      debateCheckControllerRef.current.abort();
+    }
+    const controller = new AbortController();
+    debateCheckControllerRef.current = controller;
+    let timedOut = false;
+    const timeoutId = window.setTimeout(() => {
+      timedOut = true;
+      controller.abort(new Error('Quick Check timed out after 25 seconds.'));
+    }, 25_000);
+
+    setDebateCheckError(null);
+    setDebateCheckResult(null);
+    setAppliedDebateHighlightIds([]);
+    setIgnoredDebateHighlightIds([]);
+    setDebateCheckLoading(true);
+
+    try {
+      const res = await apiFetch('/api/read-aloud/proofread', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        signal: controller.signal,
+        body: JSON.stringify({
+          text: trimmed,
+          level: activeDebate.level,
+        }),
+      });
+      if (!mountedRef.current || controller.signal.aborted) return;
+
+      if (res.status === 401) {
+        setDebateCheckError('Please enter the current class code to run Quick Check.');
+        return;
+      }
+
+      const contentType = res.headers.get('content-type') ?? '';
+      if (!contentType.includes('application/json')) {
+        setDebateCheckError('Quick Check is still warming up. You can still record your speech right away!');
+        return;
+      }
+
+      const data = (await res.json()) as {
+        ok?: boolean;
+        encouragement?: string;
+        highlights?: DebateQuickCheckHighlight[];
+        error?: string;
+      };
+
+      if (!res.ok || !data.ok) {
+        setDebateCheckError(
+          data.error || 'Quick Check could not inspect your draft right now. You can still record!',
+        );
+        return;
+      }
+
+      setDebateCheckResult({
+        encouragement:
+          data.encouragement ||
+          'Nice work on your debate speech! Check any tips below or record it aloud.',
+        highlights: Array.isArray(data.highlights) ? data.highlights : [],
+      });
+    } catch (err) {
+      if (!mountedRef.current) return;
+      if (controller.signal.aborted && !timedOut) return;
+      setDebateCheckError(
+        timedOut
+          ? 'Quick Check took too long. You can still record your speech right away.'
+          : err instanceof Error
+            ? err.message
+            : 'Something went wrong during Quick Check.',
+      );
+    } finally {
+      window.clearTimeout(timeoutId);
+      if (debateCheckControllerRef.current === controller) {
+        debateCheckControllerRef.current = null;
+      }
+      if (mountedRef.current) {
+        setDebateCheckLoading(false);
+      }
+    }
+  }, [activeDebate, mediumDraft]);
+
+  const handleApplyDebateFix = useCallback(
+    (highlight: DebateQuickCheckHighlight) => {
+      const idx = mediumDraft.indexOf(highlight.original);
+      if (idx !== -1) {
+        const nextText = (
+          mediumDraft.slice(0, idx) +
+          highlight.suggestion +
+          mediumDraft.slice(idx + highlight.original.length)
+        ).slice(0, 1500);
+        setMediumDraft(nextText);
+      }
+      setAppliedDebateHighlightIds((prev) =>
+        prev.includes(highlight.id) ? prev : [...prev, highlight.id],
+      );
+    },
+    [mediumDraft],
+  );
+
+  const handleIgnoreDebateHighlight = useCallback((highlightId: string) => {
+    setIgnoredDebateHighlightIds((prev) =>
+      prev.includes(highlightId) ? prev : [...prev, highlightId],
+    );
+  }, []);
+
   const startRecording = async () => {
     setErrorMessage(null);
     setErrorDetails(null);
+    if (debateReviewAudioRef.current) {
+      try {
+        debateReviewAudioRef.current.pause();
+      } catch {
+        // ignore
+      }
+    }
     stopSpeaking();
 
     if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia || typeof MediaRecorder === 'undefined') {
@@ -986,7 +1450,7 @@ export function ReadAloudStudio({
         if (blob.size < 200) {
           setErrorMessage('The recording was too short. Please speak clearly and try again.');
           setErrorDetails(`Recorded audio size was ${blob.size} bytes.`);
-          setPhase(studioTab === 'dialogues' ? 'idle' : 'ready');
+          setPhase(studioTab === 'dialogues' || studioTab === 'debate' ? 'idle' : 'ready');
           return;
         }
 
@@ -1023,7 +1487,11 @@ export function ReadAloudStudio({
     setPhase('ready');
   };
 
-  const submitAudioForGrading = async (blobOverride?: Blob, mimeOverride?: string) => {
+  const submitAudioForGrading = async (
+    blobOverride?: Blob,
+    mimeOverride?: string,
+    targetTextOverride?: string,
+  ) => {
     const targetBlob = blobOverride ?? recordedBlob;
     const targetMime = mimeOverride ?? recordedMimeType;
     if (!targetBlob || targetBlob.size === 0) {
@@ -1036,7 +1504,10 @@ export function ReadAloudStudio({
       gradingControllerRef.current.abort();
     }
 
-    const passageSnapshot = effectivePassageRef.current;
+    const baseSnapshot = effectivePassageRef.current;
+    const passageSnapshot = targetTextOverride?.trim()
+      ? { ...baseSnapshot, text: targetTextOverride.trim().slice(0, 1500) }
+      : baseSnapshot;
     const reportCompletion = shouldReportCompletionRef.current;
     const sizeKb = Math.max(1, Math.round(targetBlob.size / 1024));
     const controller = new AbortController();
@@ -1199,16 +1670,58 @@ export function ReadAloudStudio({
   const recordPercent = Math.min(100, Math.round((recordElapsed / MAX_RECORD_SECONDS) * 100));
 
   const showStudioTabs = !asideTopContent;
-  const audioControlsLocked = phase === 'recording' || phase === 'grading';
 
   if (phase === 'results' && evaluation) {
     const isDialogueResult = studioTab === 'dialogues' && Boolean(activeDialogue);
+    const isDebateResult = studioTab === 'debate' && Boolean(activeDebate && activeDebateSide);
     const isFullAssessmentVisible =
-      isDialogueResult || Boolean(activeTwister) || !collapseResultsByDefault || showFullAssessment;
+      isDialogueResult ||
+      isDebateResult ||
+      Boolean(activeTwister) ||
+      !collapseResultsByDefault ||
+      showFullAssessment;
 
     return (
       <div className="space-y-6">
-        {isDialogueResult && activeDialogue ? (
+        {isDebateResult && activeDebate && activeDebateSide ? (
+          <div className="rounded-2xl border border-indigo-200 bg-indigo-50/70 px-5 py-4 flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between shadow-xs">
+            <div className="flex items-start gap-2.5">
+              <Scale className="h-5 w-5 text-indigo-600 shrink-0 mt-0.5" aria-hidden="true" />
+              <div>
+                <p className="text-sm font-bold text-slate-900">
+                  Debate Speech Check Complete: {activeDebate.motion} ({activeDebateSide.label})
+                </p>
+                <p className="text-xs text-slate-600 mt-0.5">
+                  KS2 Debate Studio ({activeDebate.level} ·{' '}
+                  {debateDifficulty === 'easy'
+                    ? 'Easy Model'
+                    : debateDifficulty === 'medium'
+                      ? 'Medium Guided Frames'
+                      : 'Hard Bullet Cues'}
+                  ) · Debate practice does not alter your passage completion count.
+                </p>
+              </div>
+            </div>
+            <div className="flex flex-wrap items-center gap-2 shrink-0">
+              <button
+                type="button"
+                onClick={() => resetSession('idle')}
+                className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3.5 py-2 text-xs font-semibold text-slate-700 transition-colors hover:bg-slate-50 whitespace-nowrap cursor-pointer"
+              >
+                <ArrowLeft className="h-3.5 w-3.5" aria-hidden="true" />
+                <span>Back to Debate Studio</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => handleSwitchStudioTab('passages')}
+                className="inline-flex items-center gap-1.5 rounded-lg border border-sky-200 bg-white px-3.5 py-2 text-xs font-semibold text-sky-800 transition-colors hover:bg-sky-50 whitespace-nowrap cursor-pointer"
+              >
+                <BookOpen className="h-3.5 w-3.5" aria-hidden="true" />
+                <span>Passages &amp; Stories</span>
+              </button>
+            </div>
+          </div>
+        ) : isDialogueResult && activeDialogue ? (
           <div className="rounded-2xl border border-sky-200 bg-sky-50/70 px-5 py-4 flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between shadow-xs">
             <div className="flex items-start gap-2.5">
               <MessageSquare className="h-5 w-5 text-sky-600 shrink-0 mt-0.5" aria-hidden="true" />
@@ -1277,12 +1790,12 @@ export function ReadAloudStudio({
             selectedVoiceId={selectedVoiceId}
             onVoiceChange={onVoiceChange}
             onRetrySamePassage={() =>
-              isDialogueResult
+              isDialogueResult || isDebateResult
                 ? void startRecording()
                 : resetSession(activeTwister ? 'ready' : 'preparing', activeTwister ? 0 : undefined)
             }
             onBackToSelection={
-              isDialogueResult
+              isDialogueResult || isDebateResult
                 ? () => resetSession('idle')
                 : activeTwister
                   ? handleExitTwister
@@ -1297,13 +1810,13 @@ export function ReadAloudStudio({
 
   return (
     <div className="space-y-5">
-      {/* Studio Mode Tabs: Passages & Stories vs Partner Dialogues */}
+      {/* Studio Mode Tabs: Passages & Stories vs Partner Dialogues vs KS2 Debate Studio */}
       {showStudioTabs && (
         <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-slate-200 bg-white px-4 py-3 shadow-xs">
           <div
-            className="inline-flex items-center gap-1 rounded-xl bg-slate-100 p-1"
+            className="inline-flex flex-wrap items-center gap-1 rounded-xl bg-slate-100 p-1"
             role="tablist"
-            aria-label="Read Aloud Studio Modes"
+            aria-label="Speaking Studio Modes"
           >
             <button
               type="button"
@@ -1336,17 +1849,1014 @@ export function ReadAloudStudio({
               <MessageSquare className="h-4 w-4 shrink-0" aria-hidden="true" />
               <span>Partner Dialogues</span>
             </button>
+
+            <button
+              type="button"
+              role="tab"
+              aria-selected={studioTab === 'debate'}
+              disabled={audioControlsLocked}
+              onClick={() => handleSwitchStudioTab('debate')}
+              className={`inline-flex items-center gap-1.5 rounded-lg px-3.5 py-2 text-xs sm:text-sm font-bold transition-colors whitespace-nowrap cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed ${
+                studioTab === 'debate'
+                  ? 'bg-indigo-600 text-white shadow-xs'
+                  : 'text-slate-600 hover:text-slate-900'
+              }`}
+            >
+              <Scale className="h-4 w-4 shrink-0" aria-hidden="true" />
+              <span>KS2 Debate Studio (P4–P6)</span>
+            </button>
           </div>
 
           <p className="text-xs text-slate-500">
-            {studioTab === 'dialogues'
-              ? `${passage.level} Everyday Conversations · Listen to your partner, then record your lines in one clip`
-              : `${passage.level} Reading Studio · Tongue Twister Warm-Ups & Passages`}
+            {studioTab === 'debate'
+              ? `${debateLevel} Persuasive Speaking · Choose a motion, side & difficulty tier`
+              : studioTab === 'dialogues'
+                ? `${passage.level} Everyday Conversations · Listen to your partner, then record your lines in one clip`
+                : `${passage.level} Reading Studio · Tongue Twister Warm-Ups & Passages`}
           </p>
         </div>
       )}
 
-      {studioTab === 'dialogues' && activeDialogue ? (
+      {studioTab === 'debate' && activeDebate && activeDebateSide ? (
+        <div className="space-y-5">
+          {!isDebateLevel(passage.level) && (
+            <div
+              role="note"
+              className="rounded-2xl border border-amber-200 bg-amber-50/85 px-4 py-3 flex items-start gap-2.5 text-xs sm:text-sm text-amber-950 shadow-2xs"
+            >
+              <Lightbulb className="h-4 w-4 text-amber-600 shrink-0 mt-0.5" aria-hidden="true" />
+              <p className="font-medium">
+                Designed for Primary 4–6 — younger learners are welcome to listen and try!
+              </p>
+            </div>
+          )}
+
+          {/* Step 1: Debate Level (P4–P6) & Topic Picker */}
+          <section
+            aria-label="Choose a KS2 Debate Topic"
+            className="rounded-2xl border border-slate-200 bg-white p-4 sm:p-5 shadow-sm space-y-3.5"
+          >
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div className="flex items-center gap-2">
+                <Scale className="h-4 w-4 text-indigo-600 shrink-0" aria-hidden="true" />
+                <h2 className="font-display text-base font-bold text-slate-900">
+                  KS2 Debate Motions ({debateLevel})
+                </h2>
+              </div>
+
+              <div
+                className="inline-flex items-center gap-1 rounded-xl bg-slate-100 p-1"
+                role="group"
+                aria-label="Switch Debate Level P4 to P6"
+              >
+                {DEBATE_LEVELS.map((lvl) => {
+                  const isActive = debateLevel === lvl;
+                  return (
+                    <button
+                      key={lvl}
+                      type="button"
+                      disabled={audioControlsLocked}
+                      onClick={() => handleSelectDebateLevel(lvl)}
+                      className={`rounded-lg px-3 py-1 text-xs font-bold transition-colors whitespace-nowrap cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed ${
+                        isActive
+                          ? 'bg-indigo-600 text-white shadow-xs'
+                          : 'text-slate-600 hover:text-slate-900'
+                      }`}
+                    >
+                      {lvl}
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+
+            <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
+              {levelDebates.map((topic) => {
+                const isSelected = topic.id === activeDebate.id;
+                return (
+                  <button
+                    key={topic.id}
+                    type="button"
+                    disabled={audioControlsLocked}
+                    onClick={() => handleSelectDebateTopic(topic)}
+                    className={`text-left rounded-xl border p-4 transition-colors cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed focus-visible:outline-2 focus-visible:outline-indigo-600 ${
+                      isSelected
+                        ? 'border-indigo-300 bg-indigo-50/75 ring-1 ring-indigo-200'
+                        : 'border-slate-200 bg-white hover:bg-slate-50'
+                    }`}
+                  >
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-xs font-semibold text-indigo-700">
+                        {topic.level} Motion {topic.number} · {topic.category}
+                      </span>
+                      <span className="text-[11px] font-medium text-slate-500">
+                        For &amp; Against
+                      </span>
+                    </div>
+                    <p className="mt-1 font-display text-base font-bold text-slate-900">
+                      &ldquo;{topic.motion}&rdquo;
+                    </p>
+                  </button>
+                );
+              })}
+            </div>
+          </section>
+
+          <div className="grid grid-cols-1 gap-6 lg:grid-cols-12 items-start">
+            {/* Left Zone: Side, Difficulty Tier, Content & Safari-Safe Recording */}
+            <section className="lg:col-span-7 rounded-2xl border border-slate-200 bg-white p-5 sm:p-7 shadow-sm space-y-5">
+              {/* Motion Header + Voice Selector */}
+              <div className="flex flex-wrap items-start justify-between gap-3 border-b border-slate-100 pb-4">
+                <div className="min-w-0">
+                  <div className="flex flex-wrap items-center gap-2 text-xs text-slate-500">
+                    <span className="font-semibold text-indigo-700">{activeDebate.level}</span>
+                    <span aria-hidden="true">·</span>
+                    <span>{activeDebate.category}</span>
+                    <span aria-hidden="true">·</span>
+                    <span className="tabular-nums">{wordCount} target words</span>
+                  </div>
+                  <h3 className="mt-1.5 font-display text-xl sm:text-2xl font-bold text-slate-900">
+                    &ldquo;{activeDebate.motion}&rdquo;
+                  </h3>
+                </div>
+
+                <label className="inline-flex items-center gap-1.5 shrink-0">
+                  <span className="text-xs text-slate-500 font-medium">Teacher Voice:</span>
+                  <select
+                    aria-label="Choose teacher voice accent"
+                    disabled={audioControlsLocked}
+                    value={selectedVoiceId}
+                    onChange={(e) => onVoiceChange(e.target.value)}
+                    className="rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-medium text-slate-700 focus-visible:outline-2 focus-visible:outline-indigo-600 cursor-pointer disabled:opacity-55"
+                  >
+                    {voices.map((voice) => (
+                      <option key={voice.id} value={voice.id}>
+                        {voice.label}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+              </div>
+
+              {/* Choose Side (For / Against) & Difficulty Tier (Easy / Medium / Hard) */}
+              <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+                <div className="space-y-1.5">
+                  <span className="text-xs font-bold uppercase tracking-wide text-slate-500">
+                    Step 1: Choose Your Side
+                  </span>
+                  <div
+                    className="grid grid-cols-2 gap-1 rounded-xl bg-slate-100 p-1"
+                    role="group"
+                    aria-label="Choose debate side"
+                  >
+                    {(['for', 'against'] as DebateSide[]).map((side) => {
+                      const isActive = debateSide === side;
+                      return (
+                        <button
+                          key={side}
+                          type="button"
+                          disabled={audioControlsLocked}
+                          onClick={() => handleSelectDebateSide(side)}
+                          className={`rounded-lg px-3 py-2 text-xs font-bold transition-colors whitespace-nowrap cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed ${
+                            isActive
+                              ? side === 'for'
+                                ? 'bg-emerald-600 text-white shadow-xs'
+                                : 'bg-rose-600 text-white shadow-xs'
+                              : 'text-slate-600 hover:text-slate-900'
+                          }`}
+                        >
+                          {side === 'for' ? 'For (Agree)' : 'Against (Disagree)'}
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+
+                <div className="space-y-1.5">
+                  <span className="text-xs font-bold uppercase tracking-wide text-slate-500">
+                    Step 2: Choose Difficulty
+                  </span>
+                  <div
+                    className="grid grid-cols-3 gap-1 rounded-xl bg-slate-100 p-1"
+                    role="group"
+                    aria-label="Choose debate difficulty tier"
+                  >
+                    {(
+                      [
+                        { id: 'easy', label: 'Easy' },
+                        { id: 'medium', label: 'Medium' },
+                        { id: 'hard', label: 'Hard' },
+                      ] as const
+                    ).map((tier) => {
+                      const isActive = debateDifficulty === tier.id;
+                      return (
+                        <button
+                          key={tier.id}
+                          type="button"
+                          disabled={audioControlsLocked}
+                          onClick={() => handleSelectDebateDifficulty(tier.id)}
+                          className={`rounded-lg px-2.5 py-2 text-xs font-bold transition-colors whitespace-nowrap cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed ${
+                            isActive
+                              ? 'bg-indigo-600 text-white shadow-xs'
+                              : 'text-slate-600 hover:text-slate-900'
+                          }`}
+                        >
+                          {tier.label}
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+              </div>
+
+              <div className="rounded-xl border border-slate-200 bg-slate-50/75 px-3.5 py-2.5 text-xs text-slate-700">
+                <strong className="font-semibold text-slate-900">
+                  {activeDebateSide.label} Stance:
+                </strong>{' '}
+                {activeDebateSide.stanceSummary}
+              </div>
+
+              {/* Tier-Specific Debate Practice Area */}
+              {debateDifficulty === 'easy' && (
+                <div className="space-y-4">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <span className="text-xs font-bold uppercase tracking-wide text-indigo-700">
+                      Easy · Model Speech (4–5 Sentences)
+                    </span>
+                    <div className="flex flex-wrap items-center gap-2">
+                      {(['slow', 'normal'] as const).map((pace) => {
+                        const ttsKey = `easy-${pace}`;
+                        const isLoading = debateTtsLoadingKey === ttsKey;
+                        const isPlaying = debateTtsPlayingKey === ttsKey;
+                        return (
+                          <button
+                            key={pace}
+                            type="button"
+                            disabled={audioControlsLocked}
+                            onClick={() =>
+                              handlePlayDebateTts(
+                                ttsKey,
+                                activeDebateSide.easy.modelSpeech,
+                                pace,
+                              )
+                            }
+                            className={`inline-flex items-center gap-1.5 rounded-lg border px-3 py-1.5 text-xs font-semibold transition-colors whitespace-nowrap cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed ${
+                              isPlaying
+                                ? 'border-indigo-600 bg-indigo-600 text-white hover:bg-indigo-700'
+                                : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50'
+                            }`}
+                          >
+                            {isLoading ? (
+                              <Loader2 className="h-3.5 w-3.5 animate-spin shrink-0" aria-hidden="true" />
+                            ) : isPlaying ? (
+                              <Square className="h-3 w-3 fill-current shrink-0" aria-hidden="true" />
+                            ) : (
+                              <Volume2
+                                className={`h-3.5 w-3.5 shrink-0 ${
+                                  pace === 'slow' ? 'text-sky-600' : 'text-indigo-600'
+                                }`}
+                                aria-hidden="true"
+                              />
+                            )}
+                            <span>
+                              {isLoading
+                                ? 'Loading...'
+                                : isPlaying
+                                  ? 'Stop'
+                                  : pace === 'slow'
+                                    ? 'Hear Slow'
+                                    : 'Hear Normal'}
+                            </span>
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+
+                  <div className="rounded-xl border border-slate-200 bg-slate-50/70 p-5 sm:p-6">
+                    <p className="text-lg sm:text-xl leading-[1.8] font-medium text-slate-900">
+                      {activeDebateSide.easy.modelSpeech}
+                    </p>
+                  </div>
+                </div>
+              )}
+
+              {debateDifficulty === 'medium' && (
+                <div className="space-y-4">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div>
+                      <span className="text-xs font-bold uppercase tracking-wide text-indigo-700">
+                        Medium · Guided Sentence Frames
+                      </span>
+                      <p className="text-xs text-slate-600 mt-0.5">
+                        Replace each blank (___) with your own ideas, tap chips to insert phrases, then record your speech.
+                      </p>
+                    </div>
+                    <div className="flex flex-wrap items-center gap-2 shrink-0">
+                      <button
+                        type="button"
+                        disabled={audioControlsLocked}
+                        onClick={() =>
+                          handlePlayDebateTts(
+                            'medium-example',
+                            activeDebateSide.medium.exampleSpeech,
+                            'normal',
+                          )
+                        }
+                        className={`inline-flex items-center gap-1.5 rounded-lg border px-3 py-1.5 text-xs font-semibold transition-colors whitespace-nowrap cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed ${
+                          debateTtsPlayingKey === 'medium-example'
+                            ? 'border-indigo-600 bg-indigo-600 text-white hover:bg-indigo-700'
+                            : 'border-indigo-200 bg-indigo-50 text-indigo-900 hover:bg-indigo-100'
+                        }`}
+                      >
+                        {debateTtsLoadingKey === 'medium-example' ? (
+                          <Loader2 className="h-3.5 w-3.5 animate-spin shrink-0" aria-hidden="true" />
+                        ) : debateTtsPlayingKey === 'medium-example' ? (
+                          <Square className="h-3 w-3 fill-current shrink-0" aria-hidden="true" />
+                        ) : (
+                          <Volume2 className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                        )}
+                        <span>
+                          {debateTtsLoadingKey === 'medium-example'
+                            ? 'Loading...'
+                            : debateTtsPlayingKey === 'medium-example'
+                              ? 'Stop Example'
+                              : 'Hear Example'}
+                        </span>
+                      </button>
+
+                      <button
+                        type="button"
+                        disabled={audioControlsLocked}
+                        onClick={() => setShowMediumExample((prev) => !prev)}
+                        className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50 whitespace-nowrap cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
+                      >
+                        {showMediumExample ? (
+                          <EyeOff className="h-3.5 w-3.5" aria-hidden="true" />
+                        ) : (
+                          <Eye className="h-3.5 w-3.5" aria-hidden="true" />
+                        )}
+                        <span>{showMediumExample ? 'Hide Example' : 'View Example'}</span>
+                      </button>
+                    </div>
+                  </div>
+
+                  {showMediumExample && (
+                    <div className="rounded-xl border border-indigo-200 bg-indigo-50/50 p-4 space-y-1">
+                      <p className="text-[11px] font-bold uppercase tracking-wide text-indigo-700">
+                        Reference Example Speech
+                      </p>
+                      <p className="text-sm leading-relaxed text-slate-800">
+                        {activeDebateSide.medium.exampleSpeech}
+                      </p>
+                    </div>
+                  )}
+
+                  {/* Clickable Linking & Vocabulary Chips */}
+                  <div className="space-y-1.5">
+                    <span className="text-xs font-semibold text-slate-600">
+                      Helpful Words &amp; Connectors (click to insert):
+                    </span>
+                    <div className="flex flex-wrap items-center gap-2">
+                      {activeDebateSide.medium.linkingChips.map((chip) => (
+                        <button
+                          key={chip}
+                          type="button"
+                          disabled={audioControlsLocked}
+                          onClick={() => handleInsertChipIntoDraft(chip)}
+                          className="rounded-lg border border-sky-200 bg-sky-50 px-2.5 py-1 text-xs font-semibold text-sky-900 transition-colors hover:bg-sky-100 cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
+                        >
+                          + {chip}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+
+                  {/* Editable Guided Draft Box */}
+                  <div className="space-y-2">
+                    <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                      <label htmlFor="debate-medium-draft" className="font-bold text-slate-800 inline-flex items-center gap-1.5">
+                        <PenLine className="h-3.5 w-3.5 text-indigo-600" aria-hidden="true" />
+                        <span>Your Speech Draft</span>
+                      </label>
+                      <div className="flex items-center gap-3">
+                        <span className="text-slate-500 tabular-nums">
+                          {countWords(mediumDraft)} words · {mediumDraft.length} / 1500 chars
+                        </span>
+                        <button
+                          type="button"
+                          disabled={audioControlsLocked}
+                          onClick={() => {
+                            setMediumDraft(activeDebateSide.medium.frames.join('\n'));
+                            mediumCursorPlacedRef.current = false;
+                            resetDebateQuickCheck();
+                          }}
+                          className="font-semibold text-slate-600 hover:text-slate-900 cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
+                        >
+                          Reset Frames
+                        </button>
+                      </div>
+                    </div>
+
+                    <textarea
+                      id="debate-medium-draft"
+                      ref={mediumTextareaRef}
+                      rows={6}
+                      maxLength={1500}
+                      disabled={audioControlsLocked}
+                      value={mediumDraft}
+                      onFocus={() => {
+                        mediumCursorPlacedRef.current = true;
+                      }}
+                      onClick={() => {
+                        mediumCursorPlacedRef.current = true;
+                      }}
+                      onChange={(e) => {
+                        mediumCursorPlacedRef.current = true;
+                        setMediumDraft(e.target.value);
+                        if (debateCheckResult || debateCheckError) {
+                          resetDebateQuickCheck();
+                        }
+                      }}
+                      placeholder="Complete your 4-sentence debate speech here..."
+                      className="w-full rounded-xl border border-slate-200 bg-white p-3.5 text-sm sm:text-base leading-relaxed text-slate-900 focus:border-indigo-500 focus:outline-none focus:ring-2 focus:ring-indigo-500/20 disabled:bg-slate-50 disabled:text-slate-500"
+                    />
+
+                    {mediumDraft.includes('___') && (
+                      <p className="text-xs font-medium text-amber-800 bg-amber-50 border border-amber-200 rounded-lg px-3 py-2">
+                        Tip: Fill in each &ldquo;___&rdquo; blank with your own words before recording.
+                      </p>
+                    )}
+
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <button
+                        type="button"
+                        disabled={
+                          !mediumDraft.trim() ||
+                          debateCheckLoading ||
+                          audioControlsLocked ||
+                          serverStatus !== 'ready'
+                        }
+                        onClick={() => void handleQuickCheckDebateDraft()}
+                        className="inline-flex items-center gap-1.5 rounded-lg border border-indigo-200 bg-indigo-50 px-3 py-1.5 text-xs font-bold text-indigo-800 transition-colors hover:bg-indigo-100 disabled:opacity-50 disabled:cursor-not-allowed cursor-pointer"
+                      >
+                        {debateCheckLoading ? (
+                          <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
+                        ) : (
+                          <Sparkles className="h-3.5 w-3.5" aria-hidden="true" />
+                        )}
+                        <span>{debateCheckLoading ? 'Checking Draft...' : 'Quick Check Draft'}</span>
+                      </button>
+                    </div>
+
+                    {debateCheckError && (
+                      <div
+                        role="alert"
+                        className="rounded-xl border border-amber-200 bg-amber-50 px-3.5 py-2.5 text-xs text-amber-900"
+                      >
+                        {debateCheckError}
+                      </div>
+                    )}
+
+                    {debateCheckResult && (
+                      <div className="rounded-xl border border-indigo-200 bg-indigo-50/40 p-3.5 space-y-2.5">
+                        <div className="flex items-start justify-between gap-2">
+                          <p className="text-xs font-semibold text-emerald-800">
+                            {debateCheckResult.encouragement}
+                          </p>
+                          <button
+                            type="button"
+                            onClick={resetDebateQuickCheck}
+                            className="text-[11px] font-semibold text-slate-500 hover:text-slate-800 cursor-pointer shrink-0"
+                          >
+                            Hide
+                          </button>
+                        </div>
+
+                        {debateCheckResult.highlights.filter(
+                          (h) => !ignoredDebateHighlightIds.includes(h.id),
+                        ).length === 0 ? (
+                          <p className="text-xs text-emerald-800 flex items-center gap-1.5">
+                            <CheckCircle2 className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                            <span>Your draft looks clear and ready to record!</span>
+                          </p>
+                        ) : (
+                          <ul className="space-y-2">
+                            {debateCheckResult.highlights
+                              .filter((h) => !ignoredDebateHighlightIds.includes(h.id))
+                              .map((hl) => {
+                                const meta = DEBATE_QUICK_CHECK_META[hl.category];
+                                const isApplied = appliedDebateHighlightIds.includes(hl.id);
+                                return (
+                                  <li
+                                    key={hl.id}
+                                    className="rounded-lg border border-slate-200 bg-white p-2.5 flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between"
+                                  >
+                                    <div className="space-y-0.5 min-w-0">
+                                      <div className="flex flex-wrap items-center gap-1.5 text-xs">
+                                        <span
+                                          className={`inline-flex rounded border px-1.5 py-0.5 text-[10px] font-bold ${meta.badgeClass}`}
+                                        >
+                                          {meta.label}
+                                        </span>
+                                        <span className="font-mono text-slate-500 line-through">
+                                          {hl.original}
+                                        </span>
+                                        <span className="text-slate-400" aria-hidden="true">
+                                          →
+                                        </span>
+                                        <span className="font-mono font-bold text-emerald-800">
+                                          {hl.suggestion}
+                                        </span>
+                                      </div>
+                                      <p className="text-[11px] text-slate-600">{hl.reason}</p>
+                                    </div>
+                                    <div className="flex items-center gap-1.5 shrink-0">
+                                      {isApplied ? (
+                                        <span className="inline-flex items-center gap-1 rounded bg-emerald-100 px-2 py-0.5 text-[11px] font-bold text-emerald-800">
+                                          <Check className="h-3 w-3" aria-hidden="true" />
+                                          Applied
+                                        </span>
+                                      ) : (
+                                        <>
+                                          <button
+                                            type="button"
+                                            onClick={() => handleApplyDebateFix(hl)}
+                                            className="rounded bg-emerald-600 px-2 py-1 text-[11px] font-bold text-white hover:bg-emerald-700 cursor-pointer"
+                                          >
+                                            Apply Fix
+                                          </button>
+                                          <button
+                                            type="button"
+                                            onClick={() => handleIgnoreDebateHighlight(hl.id)}
+                                            className="rounded border border-slate-200 bg-white px-2 py-1 text-[11px] font-semibold text-slate-600 hover:bg-slate-50 cursor-pointer"
+                                          >
+                                            Ignore
+                                          </button>
+                                        </>
+                                      )}
+                                    </div>
+                                  </li>
+                                );
+                              })}
+                          </ul>
+                        )}
+                      </div>
+                    )}
+                  </div>
+                </div>
+              )}
+
+              {debateDifficulty === 'hard' && (
+                <div className="space-y-4">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div>
+                      <span className="text-xs font-bold uppercase tracking-wide text-indigo-700">
+                        Hard · Bullet Cues (Speak Freely)
+                      </span>
+                      <p className="text-xs text-slate-600 mt-0.5">
+                        Use these idea cues and debate connectors to build your own spoken argument.
+                      </p>
+                    </div>
+
+                    <button
+                      type="button"
+                      disabled={audioControlsLocked}
+                      onClick={() => setShowHardSample((prev) => !prev)}
+                      className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50 whitespace-nowrap cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
+                    >
+                      {showHardSample ? (
+                        <EyeOff className="h-3.5 w-3.5" aria-hidden="true" />
+                      ) : (
+                        <Eye className="h-3.5 w-3.5" aria-hidden="true" />
+                      )}
+                      <span>{showHardSample ? 'Hide Sample Answer' : 'Show Sample Answer'}</span>
+                    </button>
+                  </div>
+
+                  {/* Short Idea Bullet Points */}
+                  <div className="rounded-xl border border-slate-200 bg-slate-50/80 p-4 sm:p-5 space-y-3">
+                    <p className="text-xs font-bold uppercase tracking-wide text-slate-600">
+                      Idea Bullet Points
+                    </p>
+                    <ul className="space-y-2 list-disc pl-5 text-sm sm:text-base font-medium text-slate-900">
+                      {activeDebateSide.hard.bulletCues.map((cue, idx) => (
+                        <li key={idx}>{cue}</li>
+                      ))}
+                    </ul>
+
+                    <div className="border-t border-slate-200/80 pt-3 space-y-1.5">
+                      <p className="text-xs font-bold uppercase tracking-wide text-slate-600">
+                        Key Debate Connectors
+                      </p>
+                      <div className="flex flex-wrap items-center gap-2">
+                        {activeDebateSide.hard.keyConnectors.map((connector) => (
+                          <span
+                            key={connector}
+                            className="rounded-lg border border-indigo-200 bg-white px-2.5 py-1 text-xs font-semibold text-indigo-800"
+                          >
+                            {connector}
+                          </span>
+                        ))}
+                      </div>
+                    </div>
+                  </div>
+
+                  {/* Toggleable Sample Answer */}
+                  {showHardSample && (
+                    <div className="rounded-xl border border-indigo-200 bg-indigo-50/50 p-4 space-y-2.5">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <p className="text-[11px] font-bold uppercase tracking-wide text-indigo-700">
+                          Sample Answer
+                        </p>
+                        <button
+                          type="button"
+                          disabled={audioControlsLocked}
+                          onClick={() =>
+                            handlePlayDebateTts(
+                              'hard-sample',
+                              activeDebateSide.hard.exampleSpeech,
+                              'normal',
+                            )
+                          }
+                          className={`inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1 text-xs font-semibold transition-colors whitespace-nowrap cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed ${
+                            debateTtsPlayingKey === 'hard-sample'
+                              ? 'border-indigo-600 bg-indigo-600 text-white'
+                              : 'border-indigo-200 bg-white text-indigo-900 hover:bg-indigo-100'
+                          }`}
+                        >
+                          {debateTtsLoadingKey === 'hard-sample' ? (
+                            <Loader2 className="h-3 w-3 animate-spin" aria-hidden="true" />
+                          ) : debateTtsPlayingKey === 'hard-sample' ? (
+                            <Square className="h-2.5 w-2.5 fill-current" aria-hidden="true" />
+                          ) : (
+                            <Volume2 className="h-3 w-3" aria-hidden="true" />
+                          )}
+                          <span>
+                            {debateTtsLoadingKey === 'hard-sample'
+                              ? 'Loading...'
+                              : debateTtsPlayingKey === 'hard-sample'
+                                ? 'Stop Sample'
+                                : 'Hear Sample'}
+                          </span>
+                        </button>
+                      </div>
+                      <p className="text-sm leading-relaxed text-slate-800">
+                        {activeDebateSide.hard.exampleSpeech}
+                      </p>
+                    </div>
+                  )}
+
+                  {/* Optional Speaker Notes Box */}
+                  <div className="space-y-1.5">
+                    <div className="flex items-center justify-between gap-2 text-xs">
+                      <label htmlFor="debate-hard-notes" className="font-bold text-slate-700">
+                        Optional Speaker Notes
+                      </label>
+                      <span className="text-slate-500 tabular-nums">
+                        {hardNotes.length} / 1500 chars
+                      </span>
+                    </div>
+                    <textarea
+                      id="debate-hard-notes"
+                      rows={3}
+                      maxLength={1500}
+                      disabled={audioControlsLocked}
+                      value={hardNotes}
+                      onChange={(e) => setHardNotes(e.target.value)}
+                      placeholder="Optional: jot down key phrases or your own speech if you want AI scoring against your notes..."
+                      className="w-full rounded-xl border border-slate-200 bg-white p-3 text-sm text-slate-900 focus:border-indigo-500 focus:outline-none focus:ring-2 focus:ring-indigo-500/20 disabled:bg-slate-50 disabled:text-slate-500"
+                    />
+                  </div>
+                </div>
+              )}
+
+              <p className="text-xs text-slate-600">
+                <strong className="font-semibold text-slate-800">Teacher&apos;s Focus:</strong>{' '}
+                {activeDebateSide.focusSkill}
+              </p>
+
+              {/* Inline Error Alert */}
+              {errorMessage && (
+                <div
+                  role="alert"
+                  className="rounded-xl border border-rose-200 bg-rose-50 p-4 flex items-start gap-3 text-sm text-rose-900"
+                >
+                  <AlertCircle className="h-5 w-5 text-rose-600 shrink-0 mt-0.5" aria-hidden="true" />
+                  <div className="min-w-0">
+                    <p className="font-semibold">Heads up</p>
+                    <p className="mt-0.5 text-rose-800">{errorMessage}</p>
+                    {errorDetails && (
+                      <p className="mt-1.5 font-mono text-xs text-rose-700 break-words">
+                        Server/API error: {errorDetails}
+                      </p>
+                    )}
+                  </div>
+                </div>
+              )}
+
+              {/* Safari-Safe Debate Recording & Review Controls */}
+              <div className="border-t border-slate-100 pt-5">
+                {(phase === 'idle' || phase === 'ready' || phase === 'preparing') && (
+                  <div className="rounded-xl border border-indigo-200 bg-indigo-50/60 p-4 sm:p-5 flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
+                    <div>
+                      <h4 className="font-display text-base font-bold text-slate-900">
+                        Ready to Deliver Your Speech?
+                      </h4>
+                      <p className="text-xs sm:text-sm text-slate-600 mt-0.5">
+                        {debateDifficulty === 'easy'
+                          ? 'Listen slow or normal first, then record the model speech clearly.'
+                          : debateDifficulty === 'medium'
+                            ? 'Finish your guided draft above, then record and check your speech.'
+                            : 'Speak from the bullet cues, listen back to your own speech, and optionally score it.'}
+                      </p>
+                    </div>
+                    <button
+                      type="button"
+                      disabled={debateDifficulty === 'medium' && !mediumDraft.trim()}
+                      onClick={() => void startRecording()}
+                      className="inline-flex items-center justify-center gap-2 rounded-lg bg-indigo-600 px-5 py-3 text-sm font-semibold text-white shadow-xs transition-colors hover:bg-indigo-700 disabled:opacity-50 disabled:cursor-not-allowed focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-indigo-600 whitespace-nowrap shrink-0 cursor-pointer"
+                    >
+                      <Mic className="h-4 w-4 shrink-0" aria-hidden="true" />
+                      <span>Record My Speech</span>
+                    </button>
+                  </div>
+                )}
+
+                {phase === 'recording' && (
+                  <div className="space-y-4">
+                    <div className="flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
+                      <div className="flex items-center gap-3">
+                        <span className="inline-flex h-3 w-3 rounded-full bg-rose-600 animate-pulse" aria-hidden="true" />
+                        <div>
+                          <h4 className="font-display text-base font-semibold text-slate-900">
+                            Recording Your Debate Speech
+                          </h4>
+                          <p className="text-xs text-slate-500 tabular-nums">
+                            {formatSeconds(recordElapsed)} / {formatSeconds(MAX_RECORD_SECONDS)} max · Audio playback paused for clean mic input
+                          </p>
+                        </div>
+                      </div>
+
+                      <div className="flex flex-wrap items-center gap-2.5 shrink-0">
+                        <button
+                          type="button"
+                          onClick={() => resetSession('idle')}
+                          className="rounded-lg border border-slate-200 bg-white px-4 py-2.5 text-sm font-semibold text-slate-700 transition-colors hover:bg-slate-50 whitespace-nowrap shrink-0 cursor-pointer"
+                        >
+                          Cancel
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            autoSubmitOnStopRef.current = false;
+                            stopRecording();
+                          }}
+                          className="inline-flex items-center gap-2 rounded-lg bg-rose-600 px-4 py-2.5 text-sm font-semibold text-white transition-colors hover:bg-rose-700 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-rose-600 whitespace-nowrap shrink-0 cursor-pointer"
+                        >
+                          <Square className="h-4 w-4 fill-current" aria-hidden="true" />
+                          <span>Stop &amp; Listen</span>
+                        </button>
+                        {debateDifficulty !== 'hard' && (
+                          <button
+                            type="button"
+                            disabled={serverStatus !== 'ready'}
+                            onClick={() => {
+                              autoSubmitOnStopRef.current = true;
+                              stopRecording();
+                            }}
+                            className="inline-flex items-center gap-2 rounded-lg bg-indigo-600 px-4 py-2.5 text-sm font-semibold text-white transition-colors hover:bg-indigo-700 disabled:opacity-50 disabled:cursor-not-allowed focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-indigo-600 whitespace-nowrap shrink-0 cursor-pointer"
+                          >
+                            <Send className="h-4 w-4" aria-hidden="true" />
+                            <span>{serverStatus === 'ready' ? 'Stop & Check' : 'Warming up...'}</span>
+                          </button>
+                        )}
+                      </div>
+                    </div>
+
+                    <LiveSoundBar stream={mediaStream} isRecording={phase === 'recording'} />
+
+                    <div className="h-1.5 w-full overflow-hidden rounded-full bg-slate-100">
+                      <div
+                        className="h-full bg-rose-500 transition-all duration-300"
+                        style={{ width: `${recordPercent}%` }}
+                      />
+                    </div>
+                  </div>
+                )}
+
+                {phase === 'review' && (
+                  <div className="space-y-4">
+                    <div className="flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
+                      <div>
+                        <h4 className="font-display text-base font-semibold text-slate-900">
+                          Speech Recorded ({formatSeconds(recordElapsed)})
+                        </h4>
+                        <p className="text-sm text-slate-600 mt-0.5">
+                          {debateDifficulty === 'hard'
+                            ? 'Listen to your speech below, or run optional scoring against your notes or the sample answer.'
+                            : 'Listen to your speech below or submit it now for pronunciation and pacing feedback.'}
+                        </p>
+                      </div>
+
+                      <div className="flex flex-wrap items-center gap-2.5 shrink-0">
+                        <button
+                          type="button"
+                          onClick={() => void startRecording()}
+                          className="inline-flex items-center gap-2 rounded-lg border border-slate-200 bg-white px-4 py-2.5 text-sm font-semibold text-slate-700 transition-colors hover:bg-slate-50 whitespace-nowrap shrink-0 cursor-pointer"
+                        >
+                          <RotateCcw className="h-4 w-4" aria-hidden="true" />
+                          <span>Re-record</span>
+                        </button>
+
+                        {debateDifficulty === 'hard' ? (
+                          <>
+                            {hardNotes.trim().length > 0 && (
+                              <button
+                                type="button"
+                                disabled={serverStatus !== 'ready'}
+                                onClick={() => {
+                                  setHardScoreMode('notes');
+                                  void submitAudioForGrading(undefined, undefined, hardNotes.trim());
+                                }}
+                                className="inline-flex items-center gap-2 rounded-lg bg-indigo-600 px-4 py-2.5 text-sm font-semibold text-white transition-colors hover:bg-indigo-700 disabled:opacity-50 disabled:cursor-not-allowed whitespace-nowrap shrink-0 cursor-pointer"
+                              >
+                                <Send className="h-4 w-4" aria-hidden="true" />
+                                <span>
+                                  {serverStatus === 'ready'
+                                    ? 'Score Against My Notes'
+                                    : 'Warming up...'}
+                                </span>
+                              </button>
+                            )}
+                            <button
+                              type="button"
+                              disabled={serverStatus !== 'ready'}
+                              onClick={() => {
+                                setHardScoreMode('sample');
+                                void submitAudioForGrading(
+                                  undefined,
+                                  undefined,
+                                  activeDebateSide.hard.exampleSpeech,
+                                );
+                              }}
+                              className={`inline-flex items-center gap-2 rounded-lg px-4 py-2.5 text-sm font-semibold transition-colors disabled:opacity-50 disabled:cursor-not-allowed whitespace-nowrap shrink-0 cursor-pointer ${
+                                hardNotes.trim().length > 0
+                                  ? 'border border-indigo-200 bg-indigo-50 text-indigo-900 hover:bg-indigo-100'
+                                  : 'bg-indigo-600 text-white hover:bg-indigo-700'
+                              }`}
+                            >
+                              <Send className="h-4 w-4" aria-hidden="true" />
+                              <span>
+                                {serverStatus === 'ready'
+                                  ? 'Score Against Sample Answer'
+                                  : 'Warming up...'}
+                              </span>
+                            </button>
+                          </>
+                        ) : (
+                          <button
+                            type="button"
+                            disabled={
+                              serverStatus !== 'ready' ||
+                              (debateDifficulty === 'medium' && !mediumDraft.trim())
+                            }
+                            onClick={() => void submitAudioForGrading()}
+                            className="inline-flex items-center gap-2 rounded-lg bg-indigo-600 px-5 py-2.5 text-sm font-semibold text-white transition-colors hover:bg-indigo-700 disabled:opacity-50 disabled:cursor-not-allowed focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-indigo-600 whitespace-nowrap shrink-0 cursor-pointer"
+                          >
+                            <Send className="h-4 w-4" aria-hidden="true" />
+                            <span>
+                              {serverStatus === 'ready' ? 'Check My Speech' : 'Warming up...'}
+                            </span>
+                          </button>
+                        )}
+                      </div>
+                    </div>
+
+                    {recordedAudioUrl && (
+                      <div className="rounded-xl border border-slate-200 bg-slate-50 p-3.5 space-y-2">
+                        <p className="text-xs font-bold text-slate-700 inline-flex items-center gap-1.5">
+                          <Mic className="h-3.5 w-3.5 text-indigo-600" aria-hidden="true" />
+                          <span>Listen to My Speech</span>
+                        </p>
+                        <audio
+                          ref={debateReviewAudioRef}
+                          controls
+                          src={recordedAudioUrl}
+                          className="h-10 w-full"
+                        />
+                      </div>
+                    )}
+                  </div>
+                )}
+
+                {phase === 'grading' && (
+                  <SpeechAnalysisMeter
+                    mode="read-aloud"
+                    statusHint={gradingStep}
+                    completed={gradingDone}
+                  />
+                )}
+              </div>
+            </section>
+
+            {/* Right Zone: Debate Guide & Speaking Rubric */}
+            <aside className="lg:col-span-5 space-y-6">
+              <div className="rounded-2xl border border-slate-200 bg-white p-5 sm:p-6 shadow-sm space-y-4">
+                <div>
+                  <h2 className="font-display text-lg font-semibold text-slate-900">
+                    How KS2 Debate Studio Works
+                  </h2>
+                  <p className="text-xs text-slate-500 mt-0.5">
+                    Build clear persuasive speaking skills for upper primary and S1 interviews.
+                  </p>
+                </div>
+
+                <ol className="space-y-3 border-t border-slate-100 pt-4 text-xs sm:text-sm text-slate-700">
+                  <li className="flex items-start gap-2.5">
+                    <span className="inline-flex h-5 w-5 shrink-0 items-center justify-center rounded-full bg-indigo-100 text-xs font-bold text-indigo-800">
+                      1
+                    </span>
+                    <span>
+                      Pick a motion for <strong>P4, P5, or P6</strong> and choose either{' '}
+                      <strong>For (Agree)</strong> or <strong>Against (Disagree)</strong>.
+                    </span>
+                  </li>
+                  <li className="flex items-start gap-2.5">
+                    <span className="inline-flex h-5 w-5 shrink-0 items-center justify-center rounded-full bg-indigo-100 text-xs font-bold text-indigo-800">
+                      2
+                    </span>
+                    <span>
+                      Start on <strong>Easy</strong> to hear and read a model speech, step up to{' '}
+                      <strong>Medium</strong> to complete guided frames, or challenge yourself on{' '}
+                      <strong>Hard</strong> with bullet cues.
+                    </span>
+                  </li>
+                  <li className="flex items-start gap-2.5">
+                    <span className="inline-flex h-5 w-5 shrink-0 items-center justify-center rounded-full bg-indigo-100 text-xs font-bold text-indigo-800">
+                      3
+                    </span>
+                    <span>
+                      Tap <strong>Record My Speech</strong>, listen back anytime, and check your delivery. Debate practice never changes your Home passage completion count.
+                    </span>
+                  </li>
+                </ol>
+              </div>
+
+              <div className="overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-sm">
+                <div className="p-5 sm:p-6 space-y-4">
+                  <div>
+                    <h2 className="font-display text-lg font-semibold text-slate-900">
+                      What Makes a Great Debate Speech
+                    </h2>
+                    <p className="text-xs text-slate-500 mt-0.5">
+                      Each delivery skill is scored out of 10.
+                    </p>
+                  </div>
+
+                  <div className="space-y-3 border-t border-slate-100 pt-4 text-sm">
+                    <div className="flex items-start justify-between gap-3">
+                      <div>
+                        <p className="font-semibold text-slate-900">01. Pronunciation</p>
+                        <p className="text-xs text-slate-600 mt-0.5">
+                          Clear vowels and crisp endings on key topic words (-s, -ed, -t).
+                        </p>
+                      </div>
+                      <span className="text-xs font-semibold text-slate-500 tabular-nums shrink-0">
+                        / 10
+                      </span>
+                    </div>
+
+                    <div className="flex items-start justify-between gap-3 border-t border-slate-100 pt-3">
+                      <div>
+                        <p className="font-semibold text-slate-900">02. Intonation &amp; Expression</p>
+                        <p className="text-xs text-slate-600 mt-0.5">
+                          Confident persuasive stress on linking words like &ldquo;First&rdquo; and &ldquo;Therefore&rdquo;.
+                        </p>
+                      </div>
+                      <span className="text-xs font-semibold text-slate-500 tabular-nums shrink-0">
+                        / 10
+                      </span>
+                    </div>
+
+                    <div className="flex items-start justify-between gap-3 border-t border-slate-100 pt-3">
+                      <div>
+                        <p className="font-semibold text-slate-900">03. Punctuation &amp; Pacing</p>
+                        <p className="text-xs text-slate-600 mt-0.5">
+                          Calm, steady speed with clear pauses between your opening, reason, example, and conclusion.
+                        </p>
+                      </div>
+                      <span className="text-xs font-semibold text-slate-500 tabular-nums shrink-0">
+                        / 10
+                      </span>
+                    </div>
+                  </div>
+                </div>
+              </div>
+            </aside>
+          </div>
+        </div>
+      ) : studioTab === 'dialogues' && activeDialogue ? (
         <div className="space-y-5">
           {/* Dialogue Picker for Selected P1–P6 Level */}
           <section
@@ -1817,6 +3327,8 @@ export function ReadAloudStudio({
         </div>
       ) : (
         <>
+          {passagesSelectorContent}
+
           {/* Compact Collapsible Warm-Up: Tongue Twisters Card */}
       {levelTwisters.length > 0 && (
         <section
