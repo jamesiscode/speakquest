@@ -1,12 +1,108 @@
 import type { VoiceOption } from '../types/readAloud';
-import { UnauthorizedAccessError, apiFetch } from './accessCode';
+import { UnauthorizedAccessError, apiFetch, isSpeakQuestZeroAiActive } from './accessCode';
 
 let activeAudio: HTMLAudioElement | null = null;
 let speechEpoch = 0;
 let activeTtsFetchController: AbortController | null = null;
 let pendingSpeechSynthesisTimer: number | null = null;
 let sharedAudioCtx: AudioContext | null = null;
+let apiTtsUnavailable = false;
+let staticManifestPromise: Promise<Record<string, string> | null> | null = null;
+let staticManifestCache: Record<string, string> | null | undefined = undefined;
 const externalStopCallbacks = new Set<() => void>();
+
+export function resetTtsAvailabilityForTesting(): void {
+  apiTtsUnavailable = false;
+}
+
+/**
+ * Deterministic 64-bit-ish FNV-1a hex hash used to key optional pre-baked static audio clips
+ * under `/assets/speakquest/audio/manifest.json` without async crypto overhead.
+ */
+export function computeStaticAudioKeyHash(voice: string, rate: number | string, text: string): string {
+  const normVoice = String(voice || 'Aoede').trim().toLowerCase();
+  const normRate = typeof rate === 'number' ? rate.toFixed(2) : String(rate || '1.00').trim();
+  const normText = String(text || '').replace(/\s+/g, ' ').trim();
+  const input = `${normVoice}::${normRate}::${normText}`;
+  let h1 = 0x811c9dc5;
+  let h2 = 0x01000193;
+  for (let i = 0; i < input.length; i += 1) {
+    const ch = input.charCodeAt(i);
+    h1 ^= ch;
+    h1 = Math.imul(h1, 0x01000193);
+    h2 ^= ch + i;
+    h2 = Math.imul(h2, 0x85ebca6b);
+  }
+  const part1 = (h1 >>> 0).toString(16).padStart(8, '0');
+  const part2 = (h2 >>> 0).toString(16).padStart(8, '0');
+  return `${part1}${part2}`;
+}
+
+async function loadStaticAudioManifest(): Promise<Record<string, string> | null> {
+  if (staticManifestCache !== undefined) {
+    return staticManifestCache;
+  }
+  if (staticManifestPromise) {
+    return staticManifestPromise;
+  }
+  if (typeof window === 'undefined' || typeof fetch !== 'function') {
+    staticManifestCache = null;
+    return null;
+  }
+  staticManifestPromise = (async () => {
+    try {
+      const res = await fetch('/assets/speakquest/audio/manifest.json', { cache: 'force-cache' });
+      if (!res.ok) {
+        staticManifestCache = null;
+        return null;
+      }
+      const contentType = res.headers.get('content-type') ?? '';
+      if (!contentType.includes('application/json')) {
+        staticManifestCache = null;
+        return null;
+      }
+      const json = (await res.json()) as unknown;
+      if (!json || typeof json !== 'object' || Array.isArray(json)) {
+        staticManifestCache = null;
+        return null;
+      }
+      const map: Record<string, string> = {};
+      for (const [k, v] of Object.entries(json as Record<string, unknown>)) {
+        if (typeof v === 'string' && v.trim()) {
+          map[k] = v.trim();
+        }
+      }
+      staticManifestCache = map;
+      return map;
+    } catch {
+      staticManifestCache = null;
+      return null;
+    } finally {
+      staticManifestPromise = null;
+    }
+  })();
+  return staticManifestPromise;
+}
+
+export async function lookupStaticAudioClipUrl(
+  text: string,
+  voiceId: string,
+  paceOrRate: 'normal' | 'slow' | number,
+): Promise<string | null> {
+  const manifest = await loadStaticAudioManifest();
+  if (!manifest) return null;
+  const rateNum =
+    typeof paceOrRate === 'number'
+      ? paceOrRate
+      : paceOrRate === 'slow'
+        ? 0.8
+        : 1.0;
+  const normVoice = String(voiceId || 'Aoede').trim().toLowerCase();
+  const normText = String(text || '').replace(/\s+/g, ' ').trim();
+  const rawKey = `${normVoice}::${rateNum.toFixed(2)}::${normText}`;
+  const hashKey = computeStaticAudioKeyHash(normVoice, rateNum, normText);
+  return manifest[hashKey] ?? manifest[rawKey] ?? null;
+}
 
 export function getSpeechEpoch(): number {
   return speechEpoch;
@@ -334,6 +430,29 @@ async function requestAiTtsClip(
     }
   }
 
+  if (isSpeakQuestZeroAiActive() || apiTtsUnavailable) {
+    const staticUrl = await lookupStaticAudioClipUrl(cleanText, voiceId, resolvedPace);
+    if (staticUrl) {
+      return {
+        dataUrl: staticUrl,
+        modelUsed: 'static-manifest',
+        voiceId,
+      };
+    }
+    throw new UnauthorizedAccessError('Offline / Safe Classroom Mode uses local speech.');
+  }
+
+  const staticUrl = await lookupStaticAudioClipUrl(cleanText, voiceId, resolvedPace);
+  if (staticUrl) {
+    const entry: CachedClientTts = {
+      dataUrl: staticUrl,
+      modelUsed: 'static-manifest',
+      voiceId,
+    };
+    clientTtsCache.set(cacheKey, entry);
+    return entry;
+  }
+
   const timer = window.setTimeout(() => {
     controller.abort(new Error('Teacher voice generation timed out.'));
   }, 26_000);
@@ -353,7 +472,8 @@ async function requestAiTtsClip(
       }),
     });
 
-    if (res.status === 401) {
+    if (res.status === 401 || res.status === 403) {
+      apiTtsUnavailable = true;
       throw new UnauthorizedAccessError();
     }
 
@@ -552,6 +672,41 @@ export async function speakWithAiTts(
     return;
   }
 
+  const staticUrl =
+    (await lookupStaticAudioClipUrl(cleanText, voiceId, pace)) ??
+    (options?.fallbackRate !== undefined
+      ? await lookupStaticAudioClipUrl(cleanText, voiceId, options.fallbackRate)
+      : null);
+  if (myEpoch !== speechEpoch) return;
+  if (staticUrl) {
+    try {
+      await playEntry({
+        dataUrl: staticUrl,
+        modelUsed: 'static-manifest',
+        voiceId,
+      });
+      return;
+    } catch {
+      if (activeAudio) {
+        try {
+          activeAudio.onended = null;
+          activeAudio.onerror = null;
+          activeAudio.pause();
+        } catch {
+          // ignore
+        }
+        activeAudio = null;
+      }
+      runBrowserFallback();
+      return;
+    }
+  }
+
+  if (isSpeakQuestZeroAiActive() || apiTtsUnavailable) {
+    runBrowserFallback();
+    return;
+  }
+
   options?.onLoading?.();
 
   try {
@@ -561,7 +716,7 @@ export async function speakWithAiTts(
   } catch (err) {
     if (myEpoch !== speechEpoch) return;
     if (err instanceof UnauthorizedAccessError) {
-      options?.onError?.();
+      runBrowserFallback();
       return;
     }
     if (activeAudio) {
@@ -576,4 +731,74 @@ export async function speakWithAiTts(
     }
     runBrowserFallback();
   }
+}
+
+/**
+ * Splits text into short natural dictation chunks (by punctuation or ~5 words)
+ * and reads them sequentially via local speechSynthesis with authentic pauses.
+ */
+export function speakPhrasedChunks(
+  text: string,
+  options?: {
+    rate?: number;
+    pauseMs?: number;
+    onChunkChange?: (index: number, chunk: string, total: number) => void;
+    onEnd?: () => void;
+    onError?: () => void;
+  },
+): void {
+  const cleanText = text.trim();
+  if (!cleanText) {
+    options?.onError?.();
+    return;
+  }
+  stopSpeaking();
+  const myEpoch = speechEpoch;
+  const rawSegments = cleanText
+    .split(/(?<=[.,!?;:])\s+|\n+/)
+    .map((s) => s.trim())
+    .filter(Boolean);
+  const chunks: string[] = [];
+  for (const seg of rawSegments) {
+    const words = seg.split(/\s+/).filter(Boolean);
+    if (words.length <= 6) {
+      chunks.push(seg);
+    } else {
+      for (let i = 0; i < words.length; i += 5) {
+        chunks.push(words.slice(i, i + 5).join(' '));
+      }
+    }
+  }
+  if (chunks.length === 0) {
+    options?.onError?.();
+    return;
+  }
+  const rate = options?.rate ?? 0.9;
+  const pauseMs = options?.pauseMs ?? 900;
+
+  const playIdx = (idx: number) => {
+    if (myEpoch !== speechEpoch) return;
+    if (idx >= chunks.length) {
+      options?.onEnd?.();
+      return;
+    }
+    const chunk = chunks[idx];
+    options?.onChunkChange?.(idx, chunk, chunks.length);
+    speakText(chunk, {
+      rate,
+      onEnd: () => {
+        if (myEpoch !== speechEpoch) return;
+        pendingSpeechSynthesisTimer = window.setTimeout(() => {
+          pendingSpeechSynthesisTimer = null;
+          playIdx(idx + 1);
+        }, pauseMs);
+      },
+      onError: () => {
+        if (myEpoch !== speechEpoch) return;
+        options?.onError?.();
+      },
+    });
+  };
+
+  playIdx(0);
 }

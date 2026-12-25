@@ -42,6 +42,7 @@ interface EscapeRoomMissionProps {
   onLock3Evaluate: (roomId: string, result: PresentationEvaluationResult) => void;
   onTeacherOverrideLock4: (roomId: string) => void;
   onLock4Complete: (roomId: string, avgScore: number, turns: QaTurnRecord[]) => void;
+  zeroAiMode?: boolean;
 }
 
 function resolveInitialLock(progress: EscapeRoomProgress): EscapeRoomLockNumber {
@@ -66,6 +67,7 @@ export function EscapeRoomMission({
   onLock3Evaluate,
   onTeacherOverrideLock4,
   onLock4Complete,
+  zeroAiMode = false,
 }: EscapeRoomMissionProps) {
   const [activeLock, setActiveLock] = useState<EscapeRoomLockNumber>(() =>
     resolveInitialLock(progress),
@@ -449,6 +451,7 @@ export function EscapeRoomMission({
                   </section>
                 );
               }}
+              zeroAiMode={zeroAiMode}
             />
           )}
 
@@ -464,6 +467,7 @@ export function EscapeRoomMission({
               alreadyPassed={progress.lock2Passed}
               onAllQuestionsComplete={(summary) => onLock2Complete(room.id, summary)}
               onOpenLock3={() => setActiveLock(3)}
+              zeroAiMode={zeroAiMode}
             />
           )}
 
@@ -478,6 +482,7 @@ export function EscapeRoomMission({
               onPresentationEvaluated={onLock3Evaluate}
               onTeacherOverrideLock4={onTeacherOverrideLock4}
               onOpenLock4={() => setActiveLock(4)}
+              zeroAiMode={zeroAiMode}
             />
           )}
 
@@ -494,6 +499,7 @@ export function EscapeRoomMission({
               alreadyEscaped={progress.escaped}
               onLock4Complete={onLock4Complete}
               onOpenVictoryCertificate={() => setShowVictoryCertificate(true)}
+              zeroAiMode={zeroAiMode}
             />
           )}
         </>

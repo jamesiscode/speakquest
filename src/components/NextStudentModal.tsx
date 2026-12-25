@@ -60,7 +60,7 @@ export function NextStudentModal({
                 Ready for the Next Student?
               </h2>
               <p className="text-xs text-slate-500 mt-0.5">
-                Safe turn reset for shared classroom iPads &amp; Chromebooks
+                Safe turn reset for shared classroom tablets &amp; Chromebooks
               </p>
             </div>
           </div>

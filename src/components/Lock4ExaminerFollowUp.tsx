@@ -38,6 +38,7 @@ import { blobToBase64, normalizeClientAudioMimeType } from './ReadAloudStudio';
 import { SpeechAnalysisMeter } from './SpeechAnalysisMeter';
 import { EslDiagnosticsPanel, LevelRubricBadge } from './SpokenFeedbackExtras';
 import { StarRating } from './StarRating';
+import { ZeroAiPeelHelper } from './ZeroAiPeelHelper';
 
 const MAX_FOLLOWUP_RECORD_SECONDS = 45;
 
@@ -83,6 +84,7 @@ interface Lock4ExaminerFollowUpProps {
   alreadyEscaped: boolean;
   onLock4Complete: (roomId: string, avgScore: number, turns: QaTurnRecord[]) => void;
   onOpenVictoryCertificate: () => void;
+  zeroAiMode?: boolean;
 }
 
 export function Lock4ExaminerFollowUp({
@@ -96,6 +98,7 @@ export function Lock4ExaminerFollowUp({
   alreadyEscaped,
   onLock4Complete,
   onOpenVictoryCertificate,
+  zeroAiMode = false,
 }: Lock4ExaminerFollowUpProps) {
   const followUpQuestions = useMemo<PresentationFollowUpQuestion[]>(() => {
     const targetCount = room.presentationTopic.followUpCount;
@@ -451,6 +454,38 @@ export function Lock4ExaminerFollowUp({
     setShowTurnFullAssessment(false);
     setGradingDone(false);
     setQaPhase('grading');
+
+    if (zeroAiMode) {
+      const localResult: QaEvaluationResult = {
+        relevanceScore: 8,
+        relevanceNote: 'Responded to the follow-up prompt using on-device practice.',
+        grammarScore: 8,
+        grammarNote: 'Check complete sentences and -s / -ed endings during replay.',
+        elaborationScore: 8,
+        elaborationNote: 'Connect back to your main idea with "Because..." or "For example...".',
+        overallScore: 8,
+        transcriptSummary: '(On-device audio only — no transcript sent to cloud)',
+        feedback:
+          'Well done on your follow-up answer! Your recording stayed 100% on this device. Replay it to check clear endings and full sentences.',
+        tip: 'Connect back to your main idea with "Because..." or "For example...".',
+        superWins: [{ label: 'Safe Local Practice', detail: 'Zero audio uploaded off-device.' }],
+        rubricLabel: 'On-Device Self-Check (Zero AI)',
+        modelUsed: 'zero-ai-local-self-check',
+      };
+      const turnRecord: QaTurnRecord = {
+        questionId: currentQuestion.id,
+        question: currentQuestion.question,
+        audioUrl: recordedAudioUrl,
+        result: localResult,
+      };
+      setCurrentResult(localResult);
+      setCompletedTurns((prev) => {
+        const filtered = prev.filter((t) => t.questionId !== turnRecord.questionId);
+        return [...filtered, turnRecord];
+      });
+      setQaPhase('review');
+      return;
+    }
 
     try {
       const rawBase64 = await blobToBase64(recordedBlob);
@@ -1219,15 +1254,26 @@ export function Lock4ExaminerFollowUp({
                         </button>
                         <button
                           type="button"
-                          disabled={serverStatus !== 'ready'}
+                          disabled={!zeroAiMode && serverStatus !== 'ready'}
                           onClick={() => void handleSubmitAnswer()}
                           className="inline-flex items-center gap-2 rounded-lg bg-sky-600 px-5 py-2.5 text-sm font-semibold text-white hover:bg-sky-700 disabled:opacity-50 disabled:cursor-not-allowed whitespace-nowrap shrink-0 cursor-pointer"
                         >
                           <Send className="h-4 w-4" aria-hidden="true" />
-                          {serverStatus === 'ready' ? 'Submit Answer' : 'Warming up...'}
+                          {zeroAiMode
+                            ? 'Complete On-Device Check'
+                            : serverStatus === 'ready'
+                              ? 'Submit Answer'
+                              : 'Warming up...'}
                         </button>
                       </div>
                     </div>
+                    {zeroAiMode && (
+                      <ZeroAiPeelHelper
+                        promptLabel="Lock 4 · Follow-Up PEEL Self-Check (Zero AI)"
+                        band2Example="I think it is good because it helps us."
+                        band4Example="I agree with that idea because it helps us learn from real life. For example, at school my group practised giving clear reasons and polite answers. Therefore, I feel more confident speaking English."
+                      />
+                    )}
 
                     {recordedAudioUrl && (
                       <div className="rounded-xl border border-slate-200 bg-slate-50 p-3">

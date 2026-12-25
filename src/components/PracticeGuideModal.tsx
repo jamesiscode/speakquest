@@ -112,10 +112,10 @@ export function PracticeGuideModal({ open, onClose }: PracticeGuideModalProps) {
 
             <div className="rounded-xl border border-teal-200/80 bg-teal-50/45 p-4">
               <h3 className="font-display font-semibold text-slate-900">
-                03. Paper Photos: Bright Light, Dark Pen &amp; Crop Names
+                03. Paper Photos (Parent / Adult Gate Only)
               </h3>
               <p className="mt-1 leading-relaxed text-slate-600">
-                When snapping your <strong>Paper Exercise Book</strong>, write neatly in dark pen or sharp pencil in bright light, lay the page flat, and crop out student names or faces before uploading.
+                Child Safe Mode keeps all work on-device with no photo uploads. When a parent or adult unlocks <strong>Parent / Adult Mode</strong>, snap pages in bright light, lay them flat, and crop out names or faces before uploading.
               </p>
             </div>
 
@@ -160,10 +160,10 @@ export function PracticeGuideModal({ open, onClose }: PracticeGuideModalProps) {
 
             <div className="rounded-xl border border-slate-200 bg-slate-50 p-4">
               <h3 className="font-display font-semibold text-slate-900">
-                04. Use Your Silent Prep Time &amp; TSA Q&amp;A Well
+                04. Local Playback, Pacing &amp; Guided TSA Self-Checks
               </h3>
               <p className="mt-1 leading-relaxed text-slate-600">
-                In Read Aloud, scan quietly first for tricky words and ending marks. In TSA Escape Rooms, answer examiner questions in full sentences with reasons (<em>“because...”</em>).
+                In Safe Classroom Mode, your voice stays 100% inside this device to check volume, speaking time, pauses, and guided TSA self-check ticks (not phoneme-level accent lab grading). In Escape Rooms and Debates, use the pre-authored sentence frames and full-sentence reasons (<em>“because...”</em>).
               </p>
             </div>
           </div>

@@ -6,6 +6,19 @@ import http from 'node:http';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { GoogleGenAI, ThinkingLevel } from '@google/genai';
+import {
+  CLOUD_TTS_VOICE_CATALOG,
+  DEFAULT_CLOUD_TTS_VOICE,
+  resolveCloudTtsVoice,
+  synthesizeCloudTts,
+} from './src/server/cloudTtsService.ts';
+import {
+  MAX_OCR_IMAGE_BASE64_LENGTH,
+  checkAndConsumeAiBurstQuota,
+  checkAndConsumeOcrQuota,
+  extractQuotaUserKey,
+  validateSingleImagePayload,
+} from './src/server/aiQuotaGuard.ts';
 
 process.on('uncaughtException', (err) => {
   console.error('Uncaught exception in SpeakQuest HK server, exiting:', err);
@@ -45,16 +58,7 @@ const PORT = resolvePort();
 const MODEL_ID = 'gemini-4-hydrogen';
 const FALLBACK_TEXT_MODEL_ID = 'gemini-3.1-flash-lite';
 const EVALUATE_MODEL_CHAIN = ['gemini-4-hydrogen', 'gemini-3.1-flash-lite'] as const;
-const TTS_MODEL_CHAIN = ['gemini-3.8-flash-lite-tts', 'gemini-3.8-flash-tts'] as const;
-const TTS_DEFAULT_VOICE = 'Aoede';
-const MAX_TTS_CACHE_ITEMS = 120;
 const ALLOWED_LEVELS = new Set(['P1', 'P2', 'P3', 'P4', 'P5', 'P6']);
-
-interface CachedTtsClip {
-  audioBase64: string;
-  mimeType: string;
-  modelUsed: string;
-}
 
 interface ServerVoiceOption {
   id: string;
@@ -65,317 +69,7 @@ interface ServerVoiceOption {
   voiceKind: 'prebuilt' | 'library';
 }
 
-interface RawCatalogVoice {
-  id?: string;
-  display_name?: string;
-  displayName?: string;
-  accent?: string;
-  gender?: string;
-  language_code?: string;
-  languageCode?: string;
-  region_code?: string;
-  regionCode?: string;
-  persona?: string;
-  context?: string;
-  type?: string;
-}
-
-const FALLBACK_VOICES: ServerVoiceOption[] = [
-  {
-    id: 'Aoede',
-    label: '🇬🇧 British Female (Aoede)',
-    shortLabel: '🇬🇧 British Female',
-    accent: 'British',
-    gender: 'female',
-    voiceKind: 'prebuilt',
-  },
-  {
-    id: 'Charon',
-    label: '🇬🇧 British Male (Charon)',
-    shortLabel: '🇬🇧 British Male',
-    accent: 'British',
-    gender: 'male',
-    voiceKind: 'prebuilt',
-  },
-  {
-    id: 'Kore',
-    label: '🇺🇸 American Female (Kore)',
-    shortLabel: '🇺🇸 American Female',
-    accent: 'American',
-    gender: 'female',
-    voiceKind: 'prebuilt',
-  },
-  {
-    id: 'Puck',
-    label: '🇺🇸 American Male (Puck)',
-    shortLabel: '🇺🇸 American Male',
-    accent: 'American',
-    gender: 'male',
-    voiceKind: 'prebuilt',
-  },
-  {
-    id: 'Orus',
-    label: '🇦🇺 Australian (Orus)',
-    shortLabel: '🇦🇺 Australian',
-    accent: 'Australian',
-    gender: 'male',
-    voiceKind: 'prebuilt',
-  },
-];
-
-let cachedVoicesCatalog: { source: 'gemini-voices-api' | 'prebuilt-fallback'; voices: ServerVoiceOption[] } | null = null;
-let cachedFallbackUntil = 0;
-let voicesCatalogPromise: Promise<{ source: 'gemini-voices-api' | 'prebuilt-fallback'; voices: ServerVoiceOption[] }> | null = null;
-
-function isEnglishVoice(v: RawCatalogVoice): boolean {
-  const lang = (v.language_code ?? v.languageCode ?? '').toLowerCase();
-  const accent = (v.accent ?? '').toLowerCase();
-  const region = (v.region_code ?? v.regionCode ?? '').toLowerCase();
-  if (lang) return lang.startsWith('en');
-  if (['gb', 'uk', 'us', 'au', 'ca', 'nz', 'ie'].includes(region)) return true;
-  if (/(british|american|australian|english|uk|us|scottish|irish)/i.test(accent)) return true;
-  return false;
-}
-
-function selectFiveDistinctVoices(rawList: RawCatalogVoice[]): {
-  source: 'gemini-voices-api' | 'prebuilt-fallback';
-  voices: ServerVoiceOption[];
-} {
-  const valid = rawList.filter((v) => typeof v.id === 'string' && v.id.trim().length > 0 && isEnglishVoice(v));
-  if (valid.length === 0) {
-    return { source: 'prebuilt-fallback', voices: FALLBACK_VOICES };
-  }
-
-  const norm = (s?: string) => (s ?? '').toLowerCase();
-  const scoreTutorFit = (v: RawCatalogVoice, preferredAccents: RegExp): number => {
-    let score = 0;
-    const id = norm(v.id);
-    const persona = norm(v.persona);
-    const context = norm(v.context);
-    const accent = norm(v.accent);
-    if (preferredAccents.test(accent)) score += 40;
-    if (/tutor|teacher/i.test(id) || /educational tutor|teacher/i.test(persona)) score += 30;
-    else if (/storyteller|narrator|assistant/i.test(id + ' ' + persona)) score += 15;
-    if (/conversational \/ edu|content & media/i.test(context)) score += 10;
-    return score;
-  };
-
-  const usedIds = new Set<string>();
-  const pickBestVoice = (
-    predicate: (v: RawCatalogVoice) => boolean,
-    preferredAccents: RegExp,
-    slotLabel: string,
-    slotAccent: string,
-    slotGender: string,
-    fallback: ServerVoiceOption,
-  ): { option: ServerVoiceOption; fromApi: boolean } => {
-    const candidates = valid
-      .filter((v) => !usedIds.has(v.id!.trim()) && predicate(v))
-      .sort((a, b) => scoreTutorFit(b, preferredAccents) - scoreTutorFit(a, preferredAccents));
-
-    const match = candidates[0];
-    if (!match) {
-      return { option: fallback, fromApi: false };
-    }
-    const id = match.id!.trim();
-    usedIds.add(id);
-    const displayName = (match.display_name ?? match.displayName ?? id).trim();
-    const rawType = (match.type ?? '').toLowerCase();
-    const isPrebuilt = rawType.includes('prebuilt') || !id.startsWith('voice_');
-    const accentDesc = match.accent?.trim();
-    const prettyName = accentDesc ? `${displayName} · ${accentDesc}` : displayName;
-    return {
-      fromApi: true,
-      option: {
-        id,
-        label: `${slotLabel} (${prettyName})`,
-        shortLabel: slotLabel,
-        accent: accentDesc || slotAccent,
-        gender: match.gender?.trim().toLowerCase() || slotGender,
-        voiceKind: isPrebuilt ? 'prebuilt' : 'library',
-      },
-    };
-  };
-
-  const hasBritish = (v: RawCatalogVoice) =>
-    norm(v.language_code ?? v.languageCode) === 'en-gb' ||
-    norm(v.region_code ?? v.regionCode) === 'gb' ||
-    /british|uk|england|winchester|london|manchester|bristol|glasgow|newcastle/i.test(norm(v.accent));
-  const hasAmerican = (v: RawCatalogVoice) =>
-    norm(v.language_code ?? v.languageCode) === 'en-us' ||
-    norm(v.region_code ?? v.regionCode) === 'us' ||
-    /general american|american/i.test(norm(v.accent));
-  const hasAustralian = (v: RawCatalogVoice) =>
-    norm(v.language_code ?? v.languageCode) === 'en-au' ||
-    norm(v.region_code ?? v.regionCode) === 'au' ||
-    /australian|sydney|melbourne/i.test(norm(v.accent));
-  const isFemale = (v: RawCatalogVoice) => norm(v.gender) === 'female';
-  const isMale = (v: RawCatalogVoice) => norm(v.gender) === 'male';
-
-  const slots = [
-    pickBestVoice(
-      (v) => hasBritish(v) && isFemale(v),
-      /winchester|london|received|british/i,
-      '🇬🇧 British Female',
-      'British English',
-      'female',
-      FALLBACK_VOICES[0],
-    ),
-    pickBestVoice(
-      (v) => hasBritish(v) && isMale(v),
-      /winchester|london|received|british/i,
-      '🇬🇧 British Male',
-      'British English',
-      'male',
-      FALLBACK_VOICES[1],
-    ),
-    pickBestVoice(
-      (v) => hasAmerican(v) && isFemale(v),
-      /general american/i,
-      '🇺🇸 American Female',
-      'General American English',
-      'female',
-      FALLBACK_VOICES[2],
-    ),
-    pickBestVoice(
-      (v) => hasAmerican(v) && isMale(v),
-      /general american/i,
-      '🇺🇸 American Male',
-      'General American English',
-      'male',
-      FALLBACK_VOICES[3],
-    ),
-    pickBestVoice(
-      (v) => hasAustralian(v),
-      /sydney|australian/i,
-      '🇦🇺 Australian',
-      'Australian English',
-      'female',
-      FALLBACK_VOICES[4],
-    ),
-  ];
-
-  // Guarantee all 5 IDs stay unique even if some slots fell back
-  const finalVoices: ServerVoiceOption[] = [];
-  const finalSeen = new Set<string>();
-  for (let i = 0; i < slots.length; i++) {
-    let opt = slots[i].option;
-    if (finalSeen.has(opt.id)) {
-      opt = FALLBACK_VOICES.find((f) => !finalSeen.has(f.id)) ?? opt;
-    }
-    finalSeen.add(opt.id);
-    finalVoices.push(opt);
-  }
-
-  const anyFromApi = slots.some((s) => s.fromApi);
-  return {
-    source: anyFromApi ? 'gemini-voices-api' : 'prebuilt-fallback',
-    voices: finalVoices,
-  };
-}
-
-async function getVoicesCatalog(): Promise<{
-  source: 'gemini-voices-api' | 'prebuilt-fallback';
-  voices: ServerVoiceOption[];
-}> {
-  if (cachedVoicesCatalog && cachedVoicesCatalog.source === 'gemini-voices-api') {
-    return cachedVoicesCatalog;
-  }
-  if (cachedVoicesCatalog && Date.now() < cachedFallbackUntil) {
-    return cachedVoicesCatalog;
-  }
-  if (voicesCatalogPromise) return voicesCatalogPromise;
-
-  voicesCatalogPromise = (async () => {
-    const { client: ai } = getGeminiClient();
-    const apiKey = process.env.GEMINI_API_KEY?.trim();
-
-    if (ai && apiKey && apiKey !== 'MY_GEMINI_API_KEY') {
-      try {
-        const sdkVoicesApi = (ai as unknown as {
-          voices?: {
-            list?: (params?: Record<string, unknown>) => Promise<{
-              voices?: RawCatalogVoice[];
-              next_page_token?: string;
-            }>;
-          };
-        }).voices;
-        if (sdkVoicesApi?.list) {
-          const collected: RawCatalogVoice[] = [];
-          let pageToken: string | undefined;
-          for (let page = 0; page < 4; page++) {
-            const listRes = await withTimeout(
-              () =>
-                sdkVoicesApi.list!({
-                  language_code: ['en-GB', 'en-AU', 'en-US'],
-                  page_size: 1000,
-                  ...(pageToken ? { page_token: pageToken } : {}),
-                }),
-              6_000,
-              'Gemini Voices list',
-            );
-            if (Array.isArray(listRes?.voices)) {
-              collected.push(...listRes.voices);
-            }
-            pageToken = listRes?.next_page_token;
-            if (!pageToken) break;
-          }
-          if (collected.length > 0) {
-            const selected = selectFiveDistinctVoices(collected);
-            if (selected.source === 'gemini-voices-api') {
-              cachedVoicesCatalog = selected;
-              cachedFallbackUntil = 0;
-              return cachedVoicesCatalog;
-            }
-          }
-        }
-      } catch (sdkErr) {
-        console.warn('SDK ai.voices.list() unavailable, trying REST /v1beta/voices:', extractErrorDetails(sdkErr));
-      }
-
-      try {
-        const restRes = await withTimeout(
-          (signal) =>
-            fetch(
-              'https://generativelanguage.googleapis.com/v1beta/voices?pageSize=1000&languageCode=en-GB&languageCode=en-AU&languageCode=en-US',
-              { headers: { 'x-goog-api-key': apiKey }, signal },
-            ),
-          6_000,
-          'Gemini REST Voices list',
-        );
-        if (restRes.ok) {
-          const json = (await restRes.json()) as { voices?: RawCatalogVoice[] };
-          if (Array.isArray(json?.voices) && json.voices.length > 0) {
-            const selected = selectFiveDistinctVoices(json.voices);
-            if (selected.source === 'gemini-voices-api') {
-              cachedVoicesCatalog = selected;
-              cachedFallbackUntil = 0;
-              return cachedVoicesCatalog;
-            }
-          }
-        }
-      } catch (restErr) {
-        console.warn('REST /v1beta/voices unavailable, using 5 prebuilt fallback voices:', extractErrorDetails(restErr));
-      }
-    }
-
-    cachedVoicesCatalog = { source: 'prebuilt-fallback', voices: FALLBACK_VOICES };
-    cachedFallbackUntil = Date.now() + 60_000;
-    return cachedVoicesCatalog;
-  })();
-
-  try {
-    return await voicesCatalogPromise;
-  } finally {
-    voicesCatalogPromise = null;
-  }
-}
-
-const ttsCache = new Map<string, CachedTtsClip>();
-const ttsModelCooldownUntil = new Map<string, number>();
-
 let cachedAiInstance: { apiKey: string; client: GoogleGenAI } | null = null;
-let cachedTtsAiInstance: { apiKey: string; client: GoogleGenAI } | null = null;
 
 function getGeminiClient(): { client: GoogleGenAI | null; error?: string } {
   const apiKey = process.env.GEMINI_API_KEY?.trim();
@@ -400,38 +94,6 @@ function getGeminiClient(): { client: GoogleGenAI | null; error?: string } {
       };
     }
     return { client: cachedAiInstance.client };
-  } catch (err) {
-    return {
-      client: null,
-      error: extractErrorDetails(err),
-    };
-  }
-}
-
-function getGeminiTtsClient(): { client: GoogleGenAI | null; error?: string } {
-  const apiKey = process.env.GEMINI_API_KEY?.trim();
-  if (!apiKey || apiKey === 'MY_GEMINI_API_KEY') {
-    return {
-      client: null,
-      error: 'process.env.GEMINI_API_KEY is missing or still set to the placeholder value.',
-    };
-  }
-  try {
-    if (!cachedTtsAiInstance || cachedTtsAiInstance.apiKey !== apiKey) {
-      cachedTtsAiInstance = {
-        apiKey,
-        client: new GoogleGenAI({
-          apiKey,
-          apiVersion: 'v1beta',
-          httpOptions: {
-            headers: {
-              'User-Agent': 'aistudio-build',
-            },
-          },
-        }),
-      };
-    }
-    return { client: cachedTtsAiInstance.client };
   } catch (err) {
     return {
       client: null,
@@ -802,16 +464,183 @@ function isValidClassAccessCode(providedRaw: unknown): boolean {
   return crypto.timingSafeEqual(providedDigest, expectedDigest);
 }
 
-function requireClassAccessCode(req: Request, res: Response, next: NextFunction) {
+const ADULT_SESSION_TTL_MS = 12 * 60 * 60 * 1000;
+
+/**
+ * Strips emails, phone/ID patterns, and student roster lines before text is
+ * sent to external generative AI providers (COPPA/PDPO under-13 minimization).
+ */
+function scrubPiiForAiPrompt(rawText: string): string {
+  if (!rawText) return '';
+  return rawText
+    .replace(/[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}/gi, '[email-redacted]')
+    .replace(/\b[A-Z]{1,2}\d{6}\(?[0-9A]\)?\b/gi, '[id-redacted]')
+    .replace(/(?:\+?\d[\d\s\-()]{6,}\d)/g, '[number-redacted]')
+    .replace(/^(Students|Members|Student):\s*.+$/gim, '$1: Classroom Learners')
+    .trim();
+}
+
+function getAdultSessionSecret(): string {
+  const explicit = process.env.SESSION_SECRET?.trim();
+  if (explicit) return explicit;
+  return `${getConfiguredClassAccessCode()}::speakquest-adult-session-v1`;
+}
+
+function issueAdultSessionToken(): { token: string; expiresAt: number } {
+  const iat = Date.now();
+  const exp = iat + ADULT_SESSION_TTL_MS;
+  const payload = {
+    role: 'adult' as const,
+    sid: crypto.randomBytes(12).toString('hex'),
+    iat,
+    exp,
+  };
+  const encoded = Buffer.from(JSON.stringify(payload), 'utf8').toString('base64url');
+  const sig = crypto
+    .createHmac('sha256', getAdultSessionSecret())
+    .update(encoded)
+    .digest('base64url');
+  return { token: `${encoded}.${sig}`, expiresAt: exp };
+}
+
+function verifyAdultSessionToken(token: string): { sid: string; exp: number } | null {
+  if (!token || !getConfiguredClassAccessCode()) return null;
+  const parts = token.split('.');
+  if (parts.length !== 2) return null;
+  const [encoded, sig] = parts;
+  if (!encoded || !sig) return null;
+  const expectedSig = crypto
+    .createHmac('sha256', getAdultSessionSecret())
+    .update(encoded)
+    .digest('base64url');
+  const actualBuf = Buffer.from(sig, 'utf8');
+  const expectedBuf = Buffer.from(expectedSig, 'utf8');
+  if (actualBuf.length !== expectedBuf.length) return null;
+  if (!crypto.timingSafeEqual(actualBuf, expectedBuf)) return null;
+  try {
+    const parsed = JSON.parse(Buffer.from(encoded, 'base64url').toString('utf8')) as {
+      role?: string;
+      sid?: string;
+      exp?: number;
+    };
+    if (
+      parsed.role !== 'adult' ||
+      typeof parsed.sid !== 'string' ||
+      !parsed.sid ||
+      typeof parsed.exp !== 'number' ||
+      Date.now() >= parsed.exp
+    ) {
+      return null;
+    }
+    return { sid: parsed.sid, exp: parsed.exp };
+  } catch {
+    return null;
+  }
+}
+
+function getCloudTtsVoiceOptions(): ServerVoiceOption[] {
+  return CLOUD_TTS_VOICE_CATALOG.map((v) => ({
+    id: v.id,
+    label: v.label,
+    shortLabel: v.shortLabel,
+    accent: v.accent,
+    gender: v.gender.toLowerCase(),
+    voiceKind: v.voiceKind,
+  }));
+}
+
+function getSpeakQuestFamilyId(): string {
+  return 'default_family';
+}
+
+function getSpeakQuestUserKey(req: Request, res: Response): string {
+  if (typeof res.locals.quotaUserKey === 'string' && res.locals.quotaUserKey.trim()) {
+    return res.locals.quotaUserKey;
+  }
+  return extractQuotaUserKey({ ip: req.ip, role: 'parent' });
+}
+
+function requireAdultSession(req: Request, res: Response, next: NextFunction) {
+  const claimedRole = (req.header('x-ecosystem-role') ?? '').trim().toLowerCase();
+  if (claimedRole === 'student' || claimedRole === 'child') {
+    return res.status(403).json({
+      ok: false,
+      error: 'AI and OCR routes are disabled in Child Safe Mode (Zero AI).',
+    });
+  }
+
   if (!getConfiguredClassAccessCode()) {
     return res.status(503).json({
+      ok: false,
       error: 'Class access code is not configured on the server. Please set CLASS_ACCESS_CODE in Secrets.',
     });
   }
-  const provided = req.header('x-access-code');
-  if (!isValidClassAccessCode(provided)) {
-    return res.status(401).json({
-      error: 'Invalid class access code',
+
+  const authHeader = (req.header('authorization') ?? '').trim();
+  if (authHeader.toLowerCase().startsWith('bearer ')) {
+    const bearer = authHeader.slice(7).trim();
+    const verified = verifyAdultSessionToken(bearer);
+    if (verified) {
+      res.locals.quotaUserKey = extractQuotaUserKey({ uid: verified.sid, ip: req.ip, role: 'parent' });
+      res.locals.familyId = getSpeakQuestFamilyId();
+      return next();
+    }
+  }
+
+  const providedCode = req.header('x-access-code');
+  if (isValidClassAccessCode(providedCode)) {
+    res.locals.quotaUserKey = extractQuotaUserKey({ ip: req.ip, role: 'parent' });
+    res.locals.familyId = getSpeakQuestFamilyId();
+    return next();
+  }
+
+  return res.status(401).json({
+    ok: false,
+    error: 'Parent / Adult Gate verification required to use live AI, TTS, or worksheet OCR.',
+  });
+}
+
+function requireAiBurstQuota(req: Request, res: Response, next: NextFunction) {
+  const check = checkAndConsumeAiBurstQuota({
+    userKey: getSpeakQuestUserKey(req, res),
+    tier: 'consumer_parent',
+  });
+  if (!check.ok) {
+    res.setHeader('Retry-After', String(check.retryAfterSeconds));
+    return res.status(check.status).json({
+      ok: false,
+      error: check.error,
+      retryAfterSeconds: check.retryAfterSeconds,
+      code: check.code,
+      fallbackToBrowser: true,
+    });
+  }
+  return next();
+}
+
+function requireOcrQuotaAndPayload(req: Request, res: Response, next: NextFunction) {
+  const body = req.body && typeof req.body === 'object' ? (req.body as Record<string, unknown>) : undefined;
+  const payloadCheck = validateSingleImagePayload(body, undefined, MAX_OCR_IMAGE_BASE64_LENGTH);
+  if (!payloadCheck.ok) {
+    return res.status(payloadCheck.status).json({
+      ok: false,
+      error: payloadCheck.error,
+      code: payloadCheck.code,
+    });
+  }
+
+  const quota = checkAndConsumeOcrQuota({
+    userKey: getSpeakQuestUserKey(req, res),
+    schoolId: getSpeakQuestFamilyId(),
+    tier: 'consumer_parent',
+  });
+  if (!quota.ok) {
+    res.setHeader('Retry-After', String(quota.retryAfterSeconds));
+    return res.status(quota.status).json({
+      ok: false,
+      error: quota.error,
+      retryAfterSeconds: quota.retryAfterSeconds,
+      code: quota.code,
     });
   }
   return next();
@@ -831,6 +660,41 @@ async function createServer() {
     res.send('User-agent: *\nDisallow: /\n');
   });
 
+  app.use(express.json({ limit: '35mb' }));
+
+  app.post('/api/adult-session', (req, res) => {
+    if (!getConfiguredClassAccessCode()) {
+      return res.status(503).json({
+        ok: false,
+        error: 'Class access code is not configured on the server. Please set CLASS_ACCESS_CODE in Secrets.',
+      });
+    }
+    const body = req.body && typeof req.body === 'object' ? (req.body as Record<string, unknown>) : {};
+    if (body.adultConfirmed !== true) {
+      return res.status(401).json({
+        ok: false,
+        error: 'Adult confirmation is required to unlock Parent / Adult Mode.',
+      });
+    }
+    const candidate =
+      typeof body.accessCode === 'string' && body.accessCode.trim()
+        ? body.accessCode.trim()
+        : req.header('x-access-code');
+    if (!isValidClassAccessCode(candidate)) {
+      return res.status(401).json({
+        ok: false,
+        error: 'Invalid access code. Child Safe Mode remains active.',
+      });
+    }
+    const { token, expiresAt } = issueAdultSessionToken();
+    return res.status(200).json({
+      ok: true,
+      token,
+      expiresAt,
+      voices: getCloudTtsVoiceOptions(),
+    });
+  });
+
   app.use(
     [
       '/api/voices',
@@ -843,10 +707,23 @@ async function createServer() {
       '/api/read-aloud/proofread',
       '/api/test-ai',
     ],
-    requireClassAccessCode,
+    requireAdultSession,
   );
 
-  app.use(express.json({ limit: '35mb' }));
+  app.use(
+    [
+      '/api/tts',
+      '/api/evaluate',
+      '/api/evaluate-qa',
+      '/api/evaluate-presentation',
+      '/api/dictation/grade',
+      '/api/read-aloud/proofread',
+      '/api/test-ai',
+    ],
+    requireAiBurstQuota,
+  );
+
+  app.use('/api/dictation/extract', requireOcrQuotaAndPayload);
 
   app.get('/api/health', (_req, res) => {
     const apiKey = process.env.GEMINI_API_KEY?.trim();
@@ -947,9 +824,11 @@ async function createServer() {
       const trimmedAudio = rawAudioInput.trim();
       const audioBase64 = (trimmedAudio.includes(',') ? trimmedAudio.split(',')[1] : trimmedAudio).trim();
       const rawMimeType = typeof body.mimeType === 'string' ? body.mimeType.trim() : 'audio/webm';
-      const targetText = typeof body.targetText === 'string' ? body.targetText.trim() : '';
+      const targetText = scrubPiiForAiPrompt(typeof body.targetText === 'string' ? body.targetText.trim() : '');
       const level = typeof body.level === 'string' ? body.level.trim() : 'P3';
-      const passageTitle = typeof body.passageTitle === 'string' ? body.passageTitle.trim() : 'Reading Passage';
+      const passageTitle = scrubPiiForAiPrompt(
+        typeof body.passageTitle === 'string' ? body.passageTitle.trim() : 'Reading Passage',
+      );
 
       if (!audioBase64 || audioBase64.length < 64) {
         return res.status(400).json({
@@ -1528,15 +1407,16 @@ async function createServer() {
       const trimmedAudio = rawAudioInput.trim();
       const audioBase64 = (trimmedAudio.includes(',') ? trimmedAudio.split(',')[1] : trimmedAudio).trim();
       const rawMimeType = typeof body.mimeType === 'string' ? body.mimeType.trim() : 'audio/webm';
-      const question = typeof body.question === 'string' ? body.question.trim() : '';
-      const passageText = typeof body.passageText === 'string' ? body.passageText.trim() : '';
-      const presentationTopic =
+      const question = scrubPiiForAiPrompt(typeof body.question === 'string' ? body.question.trim() : '');
+      const passageText = scrubPiiForAiPrompt(typeof body.passageText === 'string' ? body.passageText.trim() : '');
+      const presentationTopic = scrubPiiForAiPrompt(
         typeof body.presentationTopic === 'string'
           ? body.presentationTopic.trim()
           : body.presentationTopic && typeof body.presentationTopic === 'object'
             ? String((body.presentationTopic as Record<string, unknown>).title ?? '').trim()
-            : '';
-      const spokenSummary = typeof body.spokenSummary === 'string' ? body.spokenSummary.trim() : '';
+            : '',
+      );
+      const spokenSummary = scrubPiiForAiPrompt(typeof body.spokenSummary === 'string' ? body.spokenSummary.trim() : '');
       const isPresentationFollowUp = Boolean(presentationTopic || spokenSummary);
       const level = typeof body.level === 'string' ? body.level.trim() : 'P3';
       const roomTitle = typeof body.roomTitle === 'string' ? body.roomTitle.trim() : 'Escape Room';
@@ -1862,7 +1742,7 @@ async function createServer() {
       const level = typeof body.level === 'string' ? body.level.trim() : 'P3';
       const roomTitle = typeof body.roomTitle === 'string' ? body.roomTitle.trim() : 'Escape Room';
       const topicTitle = typeof body.topicTitle === 'string' ? body.topicTitle.trim() : '';
-      const topicPrompt = typeof body.topicPrompt === 'string' ? body.topicPrompt.trim() : '';
+      const topicPrompt = scrubPiiForAiPrompt(typeof body.topicPrompt === 'string' ? body.topicPrompt.trim() : '');
       const rawBullets = Array.isArray(body.bullets)
         ? body.bullets
             .filter((b): b is string => typeof b === 'string' && b.trim().length > 0)
@@ -2267,35 +2147,17 @@ async function createServer() {
   });
 
   app.get('/api/voices', async (_req, res) => {
-    try {
-      const catalog = await getVoicesCatalog();
-      return res.status(200).json({
-        ok: true,
-        source: catalog.source,
-        voices: catalog.voices,
-      });
-    } catch (err) {
-      console.error('Voices endpoint error:', err);
-      return res.status(200).json({
-        ok: true,
-        source: 'prebuilt-fallback',
-        voices: FALLBACK_VOICES,
-      });
-    }
+    return res.status(200).json({
+      ok: true,
+      source: 'google-cloud-tts',
+      voices: getCloudTtsVoiceOptions(),
+    });
   });
 
   app.post('/api/tts', async (req, res) => {
     try {
-      const { client: ttsAi, error: clientError } = getGeminiTtsClient();
-      if (!ttsAi) {
-        return res.status(500).json({
-          ok: false,
-          error: clientError || 'GEMINI_API_KEY is not configured on the server.',
-        });
-      }
-
       const body = req.body as Record<string, unknown> | undefined;
-      const rawText = typeof body?.text === 'string' ? body.text.trim() : '';
+      const rawText = scrubPiiForAiPrompt(typeof body?.text === 'string' ? body.text.trim() : '');
 
       if (!rawText || rawText.length > 1500) {
         return res.status(400).json({
@@ -2304,158 +2166,47 @@ async function createServer() {
         });
       }
 
-      const catalog = await getVoicesCatalog();
       const requestedVoiceId =
         typeof body?.voiceId === 'string' && body.voiceId.trim()
           ? body.voiceId.trim()
           : typeof body?.voiceName === 'string' && body.voiceName.trim()
             ? body.voiceName.trim()
-            : (catalog.voices[0]?.id ?? TTS_DEFAULT_VOICE);
+            : DEFAULT_CLOUD_TTS_VOICE;
 
-      const matchedVoice = catalog.voices.find((v) => v.id === requestedVoiceId);
-      const voiceId = matchedVoice?.id ?? requestedVoiceId;
-      const voiceKind: 'prebuilt' | 'library' =
-        matchedVoice?.voiceKind ??
-        (body?.voiceKind === 'library' || voiceId.startsWith('voice_') || voiceId.startsWith('voices/')
-          ? 'library'
-          : 'prebuilt');
-
+      const resolvedVoice = resolveCloudTtsVoice(requestedVoiceId);
       const pace: 'normal' | 'slow' = body?.pace === 'slow' ? 'slow' : 'normal';
-      const cacheKey = `${voiceKind}:${voiceId}:${pace}:${rawText}`;
-      const cached = ttsCache.get(cacheKey);
-      if (cached) {
-        // Refresh LRU recency
-        ttsCache.delete(cacheKey);
-        ttsCache.set(cacheKey, cached);
-        return res.status(200).json({
-          ok: true,
-          audioBase64: cached.audioBase64,
-          mimeType: cached.mimeType,
-          modelUsed: cached.modelUsed,
-          voiceId,
-          cached: true,
+      const speakingRate = pace === 'slow' ? 0.85 : 1.0;
+
+      const result = await synthesizeCloudTts({
+        text: rawText,
+        voice: resolvedVoice.voiceName,
+        speakingRate,
+        timeoutMs: 16_000,
+        schoolId: getSpeakQuestFamilyId(),
+        tier: 'consumer_parent',
+      });
+
+      if (!result.ok) {
+        if (result.retryAfterSeconds) {
+          res.setHeader('Retry-After', String(result.retryAfterSeconds));
+        }
+        return res.status(result.status).json({
+          ok: false,
+          error: result.error,
+          code: result.code,
+          retryAfterSeconds: result.retryAfterSeconds,
+          fallbackToBrowser: true,
+          credentialsMissing: result.credentialsMissing,
         });
       }
 
-      const wordCount = rawText.split(/\s+/).filter(Boolean).length;
-      const accentCue = matchedVoice?.accent
-        ? `Natural ${matchedVoice.accent} accent`
-        : 'Natural English accent';
-      const deliveryStyle =
-        pace === 'slow'
-          ? `${accentCue}, warm, slow, extra-clear primary school dictation teacher voice, enunciating every word ending and pausing clearly between words and punctuation.`
-          : wordCount <= 2
-            ? `${accentCue}, warm, slow, clear pronunciation of a single English word.`
-            : `${accentCue}, warm, clear, encouraging primary teacher speaking style at a steady pace with natural pauses at punctuation.`;
-
-      const voiceConfig =
-        voiceKind === 'library'
-          ? { voice: voiceId.replace(/^voices\//, '') }
-          : { prebuiltVoiceConfig: { voiceName: voiceId } };
-
-      const callTtsModel = async (model: string, timeoutMs: number): Promise<CachedTtsClip> => {
-        const response = await withTimeout(
-          (signal) =>
-            ttsAi.models.generateContent({
-              model,
-              contents: [
-                {
-                  role: 'user',
-                  parts: [
-                    {
-                      text: rawText,
-                      speechMetadata: {
-                        style: deliveryStyle,
-                      },
-                    },
-                  ],
-                },
-              ],
-              config: {
-                abortSignal: signal,
-                responseModalities: ['AUDIO'],
-                speechConfig: {
-                  voiceConfig,
-                },
-              },
-            }),
-          timeoutMs,
-          `Gemini TTS (${model})`,
-        );
-
-        const parts = response.candidates?.[0]?.content?.parts ?? [];
-        const audioPart = parts.find(
-          (p) => Boolean(p.inlineData?.data && typeof p.inlineData.data === 'string'),
-        );
-        const audioBase64 = audioPart?.inlineData?.data?.trim() ?? '';
-        if (!audioBase64) {
-          throw new Error(`TTS model ${model} returned no inline audio data.`);
-        }
-        const mimeType = audioPart?.inlineData?.mimeType || 'audio/wav';
-        return { audioBase64, mimeType, modelUsed: model };
-      };
-
-      const now = Date.now();
-      const activeTtsCandidates = TTS_MODEL_CHAIN.filter(
-        (candidate) => (ttsModelCooldownUntil.get(candidate) ?? 0) <= now,
-      );
-      const modelsToTry =
-        activeTtsCandidates.length > 0 ? activeTtsCandidates : [...TTS_MODEL_CHAIN];
-
-      let generated: CachedTtsClip | null = null;
-      let lastErr: unknown = null;
-
-      for (let i = 0; i < modelsToTry.length; i++) {
-        const candidate = modelsToTry[i];
-        try {
-          generated = await callTtsModel(candidate, 16_000);
-          break;
-        } catch (err) {
-          lastErr = err;
-          const status = getErrorStatus(err);
-          const msg = extractErrorDetails(err).toLowerCase();
-          if (status === 429 || msg.includes('429') || msg.includes('resource_exhausted')) {
-            ttsModelCooldownUntil.set(candidate, Date.now() + 5 * 60_000);
-          }
-          const shouldFallback =
-            status === 503 ||
-            status === 429 ||
-            status === 500 ||
-            status === 404 ||
-            msg.includes('503') ||
-            msg.includes('429') ||
-            msg.includes('unavailable') ||
-            msg.includes('resource_exhausted') ||
-            msg.includes('rate limit') ||
-            msg.includes('timed out');
-
-          if (!shouldFallback || i >= modelsToTry.length - 1) {
-            throw err;
-          }
-          console.warn(
-            `TTS model ${candidate} failed (${msg}). Switching to ${modelsToTry[i + 1]}...`,
-          );
-          await sleep(600);
-        }
-      }
-
-      if (!generated) {
-        throw lastErr ?? new Error('Unable to generate teacher audio.');
-      }
-
-      if (ttsCache.size >= MAX_TTS_CACHE_ITEMS) {
-        const oldestKey = ttsCache.keys().next().value;
-        if (oldestKey) ttsCache.delete(oldestKey);
-      }
-      ttsCache.set(cacheKey, generated);
-
       return res.status(200).json({
         ok: true,
-        audioBase64: generated.audioBase64,
-        mimeType: generated.mimeType,
-        modelUsed: generated.modelUsed,
-        voiceId,
-        cached: false,
+        audioBase64: result.audioBase64,
+        mimeType: result.mimeType,
+        modelUsed: result.modelUsed,
+        voiceId: result.voiceName,
+        cached: result.cached,
       });
     } catch (err) {
       console.error('TTS generation error:', err);
@@ -2463,14 +2214,15 @@ async function createServer() {
       const status = getErrorStatus(err);
       return res.status(status === 429 ? 429 : 500).json({
         ok: false,
-        error: 'Could not generate AI teacher voice right now.',
+        error: 'Could not generate Cloud TTS teacher voice right now.',
         details,
+        fallbackToBrowser: true,
       });
     }
   });
 
   const SUPPORTED_DICTATION_IMAGE_MIME_TYPES = new Set(['image/jpeg', 'image/png', 'image/webp']);
-  const MAX_DICTATION_IMAGE_BASE64_LENGTH = 16_000_000;
+  const MAX_DICTATION_IMAGE_BASE64_LENGTH = MAX_OCR_IMAGE_BASE64_LENGTH;
 
   const parseDictationImageInput = (
     rawImageInput: unknown,
@@ -3260,7 +3012,7 @@ async function createServer() {
         });
       }
 
-      const text = typeof body.text === 'string' ? body.text.trim() : '';
+      const text = scrubPiiForAiPrompt(typeof body.text === 'string' ? body.text.trim() : '');
       const rawLevel = typeof body.level === 'string' && body.level.trim() ? body.level.trim() : 'P3';
 
       if (!text) {
@@ -3606,9 +3358,7 @@ async function createServer() {
 
   httpServer.listen(PORT, '0.0.0.0', () => {
     console.log(`SpeakQuest HK unified server listening on http://0.0.0.0:${PORT}`);
-    void getVoicesCatalog().then((catalog) => {
-      console.log(`Loaded ${catalog.voices.length} TTS voices (source=${catalog.source})`);
-    });
+    console.log(`Loaded ${CLOUD_TTS_VOICE_CATALOG.length} Cloud TTS voices (source=google-cloud-tts)`);
   });
 }
 

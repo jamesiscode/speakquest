@@ -172,7 +172,7 @@ export function DataPrivacyModal({
     setConfirmClear(false);
     setStatusMessage({
       type: 'success',
-      text: 'All HarbourRead settings and progress have been cleared from this browser.',
+      text: 'All SpeakQuest HK settings and progress have been cleared from this browser.',
     });
   };
 
@@ -215,28 +215,46 @@ export function DataPrivacyModal({
           </button>
         </div>
 
-        {/* Industry-Standard Zero-Retention Disclosure */}
+        {/* Industry-Standard Zero-Retention & Zero-AI Student Safety Disclosure */}
         <div className="rounded-xl border border-emerald-200/80 bg-emerald-50/50 p-4 sm:p-5 space-y-3 text-sm text-slate-700">
           <h3 className="font-display text-sm font-bold text-emerald-950">
-            How HarbourRead Protects Student Data (Zero-Retention Policy)
+            What SpeakQuest Does vs. What Will NOT Occur (Child Safe Mode)
           </h3>
           <ul className="space-y-2 text-xs sm:text-sm leading-relaxed text-slate-700">
             <li className="flex items-start gap-2">
               <CheckCircle2 className="h-4 w-4 text-emerald-600 shrink-0 mt-0.5" aria-hidden="true" />
               <span>
-                <strong>We do not retain audio or scores on our server:</strong> Speech recordings are processed transiently in memory solely to generate instant oral feedback and are immediately discarded—nothing is saved to a database or disk.
+                <strong>On-device voice only — no off-device voice uploads:</strong> In Child Safe Mode, your voice recordings stay strictly inside your browser memory for Model-vs-Me playback and volume/pacing meters. Audio is <strong>never uploaded, stored, or AI-graded</strong>.
+              </span>
+            </li>
+            <li className="flex items-start gap-2">
+              <CheckCircle2 className="h-4 w-4 text-emerald-600 shrink-0 mt-0.5" aria-hidden="true" />
+              <span>
+                <strong>No phoneme-level accent lab grading:</strong> SpeakQuest checks word spelling/dictation, microphone volume, speaking duration, pause counts, and guided TSA self-checks locally. It does <strong>not</strong> perform phoneme-level accent lab grading.
+              </span>
+            </li>
+            <li className="flex items-start gap-2">
+              <CheckCircle2 className="h-4 w-4 text-emerald-600 shrink-0 mt-0.5" aria-hidden="true" />
+              <span>
+                <strong>No open AI chat with children:</strong> Prompts, sentence frames, and examiner/opponent replies are pre-authored deterministic branching guides—children never chat with live generative AI.
+              </span>
+            </li>
+            <li className="flex items-start gap-2">
+              <CheckCircle2 className="h-4 w-4 text-emerald-600 shrink-0 mt-0.5" aria-hidden="true" />
+              <span>
+                <strong>No child photo or handwriting uploads:</strong> Children cannot scan or upload worksheet or handwriting photos. Worksheet OCR is restricted strictly to verified Parent / Adult Gate sessions.
               </span>
             </li>
             <li className="flex items-start gap-2">
               <HardDrive className="h-4 w-4 text-sky-600 shrink-0 mt-0.5" aria-hidden="true" />
               <span>
-                <strong>Stored only on this device&apos;s browser:</strong> Your chosen level, teacher voice accent, and Escape Room badges live only inside your browser&apos;s local storage (no user accounts or tracking cookies).
+                <strong>Stored only on this device&apos;s browser:</strong> Your chosen level, voice preference, and Escape Room badges live only inside your browser&apos;s local storage (no student accounts or tracking cookies).
               </span>
             </li>
             <li className="flex items-start gap-2">
               <Download className="h-4 w-4 text-amber-600 shrink-0 mt-0.5" aria-hidden="true" />
               <span>
-                <strong>Take your progress anywhere:</strong> Because clearing browser data or switching browsers won&apos;t carry local progress automatically, download a portable <code>.json</code> backup file anytime to restore your progress on another browser or computer.
+                <strong>Take your progress anywhere:</strong> Download a portable <code>.json</code> backup file anytime to restore your progress on another browser or device.
               </span>
             </li>
           </ul>

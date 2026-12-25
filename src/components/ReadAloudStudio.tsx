@@ -46,6 +46,7 @@ import { countPunctuation, countWords } from '../data/passages';
 import { getTongueTwistersForLevel, type TongueTwister } from '../data/tongueTwisters';
 import type { EvaluationResult, Passage, PracticePhase, VoiceOption } from '../types/readAloud';
 import { apiFetch } from '../utils/accessCode';
+import { ZeroAiPeelHelper } from './ZeroAiPeelHelper';
 import { registerAudioStopper, speakWithAiTts, stopSpeaking } from '../utils/speech';
 import { LiveSoundBar } from './LiveSoundBar';
 import { ModelReadingPlayer } from './ModelReadingPlayer';
@@ -384,6 +385,7 @@ interface ReadAloudStudioProps {
   showHarbourIllustration?: boolean;
   resetSignal?: number;
   streakDays?: number;
+  zeroAiMode?: boolean;
 }
 
 export function ReadAloudStudio({
@@ -404,6 +406,7 @@ export function ReadAloudStudio({
   showHarbourIllustration = true,
   resetSignal = 0,
   streakDays = 1,
+  zeroAiMode = false,
 }: ReadAloudStudioProps) {
   const [phase, setPhase] = useState<PracticePhase>('idle');
   const audioControlsLocked = phase === 'recording' || phase === 'grading';
@@ -1382,7 +1385,7 @@ export function ReadAloudStudio({
 
     if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia || typeof MediaRecorder === 'undefined') {
       setErrorMessage(
-        'Microphone recording is not supported in this browser. Please use Google Chrome or Safari on desktop, iPad, or mobile.',
+        'Microphone recording is not supported in this browser. Please use Google Chrome or Safari on desktop, tablet, or mobile.',
       );
       return;
     }
@@ -1512,6 +1515,35 @@ export function ReadAloudStudio({
     const sizeKb = Math.max(1, Math.round(targetBlob.size / 1024));
     const controller = new AbortController();
     gradingControllerRef.current = controller;
+    if (zeroAiMode) {
+      const localResult: EvaluationResult = {
+        overallScore: 8,
+        overallStars: 4,
+        rubricLabel: 'On-Device Safe Self-Check (Zero AI)',
+        completionPercent: 100,
+        encouragement:
+          'Great reading practice! Your voice stayed 100% on this device. Use Model-vs-Me playback and your TSA self-check ticks to review endings, pauses, and intonation.',
+        fluencyTip: 'Pause briefly at every comma and take a calm breath at each full stop.',
+        intonationTip: 'Lift your voice gently on questions (?) and key words.',
+        endingSoundsTip: 'Sound out final -s, -ed, -t, and -d endings cleanly.',
+        wordScores: [],
+        pronunciationTips: [],
+        superWins: [
+          {
+            label: 'On-Device Practice Complete',
+            detail: `Recorded locally for ${passageSnapshot.title} (${recordElapsed}s).`,
+          },
+        ],
+        modelUsed: 'zero-ai-local-self-check',
+      } as unknown as EvaluationResult;
+      setEvaluation(localResult);
+      setErrorMessage(null);
+      setErrorDetails(null);
+      setPhase('results');
+      onEvaluationComplete?.(localResult);
+      return;
+    }
+
     let timedOut = false;
     const timeoutId = window.setTimeout(() => {
       timedOut = true;
@@ -1549,14 +1581,9 @@ export function ReadAloudStudio({
       const healthData = (await healthRes.json()) as {
         ok?: boolean;
         hasApiKey?: boolean;
-        hasAccessCode?: boolean;
       };
       if (!mountedRef.current || controller.signal.aborted) return;
 
-      if (healthData.hasAccessCode === false) {
-        onServerStatusChange('error');
-        throw new Error('Class access code is not configured in Settings > Secrets.');
-      }
       if (!healthData.hasApiKey) {
         onServerStatusChange('error');
         throw new Error('Server is reachable, but GEMINI_API_KEY is not configured in Settings > Secrets.');
@@ -1780,6 +1807,19 @@ export function ReadAloudStudio({
             showFullAssessment,
             toggleFullAssessment: () => setShowFullAssessment((prev) => !prev),
           })
+        )}
+        {zeroAiMode && (
+          <ZeroAiPeelHelper
+            promptLabel={
+              isDebateResult
+                ? 'Debate PEEL Builder & Follow-Up'
+                : isDialogueResult
+                  ? 'Dialogue Self-Check & Follow-Up'
+                  : 'Read-Aloud TSA Self-Check & Level Up'
+            }
+            band2Example="I like it because it is good. We can do it with friends."
+            band4Example="I strongly agree because working together builds confidence and helps everyone practise clear English. For example, during group reading at school, we listened carefully to final -s and -ed endings and paused naturally at every comma. Therefore, I think this activity is very helpful."
+          />
         )}
         {isFullAssessmentVisible && (
           <ResultsView
@@ -3240,7 +3280,7 @@ export function ReadAloudStudio({
                     How Partner Dialogue Practice Works
                   </h2>
                   <p className="text-xs text-slate-500 mt-0.5">
-                    Clean, echo-free speaking practice on iPad, Safari, Chrome, and mobile.
+                    Clean, echo-free speaking practice on tablets, Safari, Chrome, and mobile.
                   </p>
                 </div>
 
@@ -3790,12 +3830,16 @@ export function ReadAloudStudio({
                   </button>
                   <button
                     type="button"
-                    disabled={serverStatus !== 'ready'}
+                    disabled={!zeroAiMode && serverStatus !== 'ready'}
                     onClick={() => void submitAudioForGrading()}
                     className="inline-flex items-center gap-2 rounded-lg bg-sky-600 px-5 py-2.5 text-sm font-semibold text-white transition-colors hover:bg-sky-700 disabled:opacity-50 disabled:cursor-not-allowed focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-sky-600 whitespace-nowrap shrink-0 cursor-pointer"
                   >
                     <Send className="h-4 w-4" aria-hidden="true" />
-                    {serverStatus === 'ready' ? 'Submit for Grading' : 'Warming up...'}
+                    {zeroAiMode
+                      ? 'Complete On-Device Check'
+                      : serverStatus === 'ready'
+                        ? 'Submit for Grading'
+                        : 'Warming up...'}
                   </button>
                 </div>
               </div>

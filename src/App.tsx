@@ -19,13 +19,13 @@ import {
   UserPlus,
   X,
 } from 'lucide-react';
-import { ClassCodeGate } from './components/ClassCodeGate';
 import { DictationCoach, type DictationDraftLaunch } from './components/DictationCoach';
 import { EscapeRoomHub } from './components/EscapeRoomHub';
 import { EscapeRoomMission } from './components/EscapeRoomMission';
 import { LandingHome } from './components/LandingHome';
 import { MyProgressModal } from './components/MyProgressModal';
 import { NextStudentModal } from './components/NextStudentModal';
+import { ParentGateModal } from './components/ParentGateModal';
 import { PracticeGuideModal } from './components/PracticeGuideModal';
 import { ReadAloudStudio, type SpeakingStudioTab } from './components/ReadAloudStudio';
 import { DataPrivacyModal } from './components/DataPrivacyModal';
@@ -44,9 +44,11 @@ import type { EvaluationResult, Level, Passage, PracticePhase, VoiceOption } fro
 import {
   apiFetch,
   clearAccessCode,
-  getAccessCode,
-  hasAccessCode,
+  clearAdultSessionToken,
+  getAdultSessionToken,
   onUnauthorizedAccess,
+  setAdultSessionToken,
+  setSpeakQuestZeroAiActive,
 } from './utils/accessCode';
 import {
   LEVEL_STORAGE_KEY,
@@ -175,10 +177,10 @@ export default function App() {
     loadEscapeRoomProgress(),
   );
 
-  // Class Access Gate state (never trust unverified localStorage code without server check)
-  const [isUnlocked, setIsUnlocked] = useState<boolean>(false);
-  const [authChecking, setAuthChecking] = useState<boolean>(() => hasAccessCode());
-  const [reauthOpen, setReauthOpen] = useState<boolean>(false);
+  // Child Safe Mode (Zero AI) by default unless unlocked via verified Parent / Adult Gate session
+  const [adultUnlocked, setAdultUnlocked] = useState<boolean>(false);
+  const zeroAiMode = !adultUnlocked;
+  const [parentGateOpen, setParentGateOpen] = useState<boolean>(false);
   const [gateNotice, setGateNotice] = useState<string | null>(null);
 
   // Shared server, voices, and modal state
@@ -334,17 +336,18 @@ export default function App() {
   );
 
   useEffect(() => {
+    setSpeakQuestZeroAiActive(zeroAiMode);
+  }, [zeroAiMode]);
+
+  useEffect(() => {
     const unsubscribe = onUnauthorizedAccess((message) => {
       stopSpeaking();
-      setGateNotice(message || 'Please enter the current class code');
-      setIsUnlocked((currentlyUnlocked) => {
-        if (currentlyUnlocked) {
-          // Keep active studio mounted so unsaved recordings/turns are preserved while re-authenticating
-          setReauthOpen(true);
-          return true;
-        }
-        return false;
-      });
+      setAdultUnlocked(false);
+      setSpeakQuestZeroAiActive(true);
+      setGateNotice(
+        message || 'Your adult session expired. Returning to Child Safe Mode (Zero AI).',
+      );
+      setParentGateOpen(true);
     });
     return unsubscribe;
   }, []);
@@ -402,58 +405,34 @@ export default function App() {
     };
   }, [serverStatus]);
 
-  // Verify any saved localStorage access code against the backend before unlocking the studio
+  // Re-verify an existing in-session adult token (stays in Zero-AI Safe Mode until server confirms)
   useEffect(() => {
-    if (isUnlocked) return;
-    if (!hasAccessCode()) {
-      setAuthChecking(false);
-      return;
-    }
+    if (adultUnlocked) return;
+    const savedToken = getAdultSessionToken();
+    if (!savedToken) return;
 
     let active = true;
     const controller = new AbortController();
-    setAuthChecking(true);
 
-    const verifySavedCode = async () => {
+    const verifySavedAdultToken = async () => {
       try {
-        const saved = getAccessCode();
-        if (!saved) {
-          if (active) setAuthChecking(false);
-          return;
-        }
         const res = await fetch('/api/voices', {
           method: 'GET',
           cache: 'no-store',
           signal: controller.signal,
-          headers: { 'x-access-code': saved },
+          headers: { Authorization: `Bearer ${savedToken}` },
         });
         if (!active) return;
 
-        if (res.status === 401) {
-          clearAccessCode();
-          setGateNotice('Please enter the current class code.');
-          setAuthChecking(false);
+        if (!res.ok) {
+          if (res.status === 401 || res.status === 403) {
+            clearAdultSessionToken();
+          }
           return;
         }
 
         const contentType = res.headers.get('content-type') ?? '';
-        if (res.status === 503) {
-          let errMsg = 'Class access code is not configured on the server.';
-          if (contentType.includes('application/json')) {
-            const payload = (await res.json()) as { error?: string };
-            if (payload.error) errMsg = payload.error;
-          }
-          setGateNotice(errMsg);
-          setAuthChecking(false);
-          return;
-        }
-
-        if (!res.ok || !contentType.includes('application/json')) {
-          if (serverStatus !== 'warming') {
-            setAuthChecking(false);
-          }
-          return;
-        }
+        if (!contentType.includes('application/json')) return;
 
         const data = (await res.json()) as { ok?: boolean; voices?: VoiceOption[] };
         if (!active) return;
@@ -463,28 +442,24 @@ export default function App() {
             data.voices!.some((v) => v.id === prev) ? prev : data.voices![0].id,
           );
         }
-        setGateNotice(null);
-        setIsUnlocked(true);
-        setAuthChecking(false);
+        setSpeakQuestZeroAiActive(false);
+        setAdultUnlocked(true);
       } catch {
-        if (!active || controller.signal.aborted) return;
-        if (serverStatus !== 'warming') {
-          setAuthChecking(false);
-        }
+        // Stay in Zero-AI Safe Mode on offline/network error
       }
     };
 
-    void verifySavedCode();
+    void verifySavedAdultToken();
 
     return () => {
       active = false;
       controller.abort();
     };
-  }, [isUnlocked, serverStatus]);
+  }, [adultUnlocked, serverStatus]);
 
-  // Refresh voices whenever unlocked and server transitions to ready
+  // Refresh voices whenever Adult Mode is unlocked and server transitions to ready
   useEffect(() => {
-    if (!isUnlocked || reauthOpen || serverStatus !== 'ready') return;
+    if (!adultUnlocked || serverStatus !== 'ready') return;
     let active = true;
     const controller = new AbortController();
 
@@ -512,7 +487,7 @@ export default function App() {
       active = false;
       controller.abort();
     };
-  }, [isUnlocked, reauthOpen, serverStatus]);
+  }, [adultUnlocked, serverStatus]);
 
   const updateRoomProgress = useCallback(
     (
@@ -969,6 +944,10 @@ export default function App() {
   const handleQuickCheckCustomPassage = async () => {
     const trimmedText = customText.trim().slice(0, 1500);
     if (!trimmedText) return;
+    if (zeroAiMode) {
+      setProofreadError('AI Quick Check requires Parent / Adult Mode in Child Safe Mode.');
+      return;
+    }
 
     if (proofreadControllerRef.current) {
       proofreadControllerRef.current.abort();
@@ -1306,39 +1285,39 @@ export default function App() {
     savedDictations.length + savedReadAlouds.length + attemptHistory.length;
   const effectiveStreak = useMemo(() => getEffectiveStreak(gamification), [gamification]);
 
-  const handleSwitchClassCode = useCallback(() => {
+  const handleLockAdultMode = useCallback(() => {
     stopSpeaking();
+    clearAdultSessionToken();
     clearAccessCode();
+    setSpeakQuestZeroAiActive(true);
     setGateNotice(null);
-    setReauthOpen(false);
-    setAuthChecking(false);
-    setIsUnlocked(false);
+    setParentGateOpen(false);
+    setAdultUnlocked(false);
+    setResetNotice('Returned to Child Safe Mode (Zero AI).');
   }, []);
 
-  const handleGateUnlocked = useCallback((loadedVoices?: VoiceOption[]) => {
+  const handleOpenParentGate = useCallback(() => {
     setGateNotice(null);
-    setAuthChecking(false);
-    setReauthOpen(false);
-    if (loadedVoices && loadedVoices.length > 0) {
-      setVoices(loadedVoices);
-      setSelectedVoiceId((prev) =>
-        loadedVoices.some((v) => v.id === prev) ? prev : loadedVoices[0].id,
-      );
-    }
-    setIsUnlocked(true);
+    setParentGateOpen(true);
   }, []);
 
-  if (!isUnlocked) {
-    return (
-      <ClassCodeGate
-        initialNotice={gateNotice}
-        checkingSavedCode={authChecking}
-        serverStatus={serverStatus}
-        serverStatusNote={serverStatusNote}
-        onUnlocked={handleGateUnlocked}
-      />
-    );
-  }
+  const handleAdultUnlocked = useCallback(
+    (payload: { token: string; expiresAt: number; voices?: VoiceOption[] }) => {
+      setAdultSessionToken(payload.token, payload.expiresAt);
+      setSpeakQuestZeroAiActive(false);
+      setGateNotice(null);
+      setParentGateOpen(false);
+      if (payload.voices && payload.voices.length > 0) {
+        setVoices(payload.voices);
+        setSelectedVoiceId((prev) =>
+          payload.voices!.some((v) => v.id === prev) ? prev : payload.voices![0].id,
+        );
+      }
+      setAdultUnlocked(true);
+      setResetNotice('Parent / Adult Mode unlocked for this session.');
+    },
+    [],
+  );
 
   return (
     <div className="min-h-screen flex flex-col text-slate-900">
@@ -1465,12 +1444,20 @@ export default function App() {
 
               <button
                 type="button"
-                onClick={handleSwitchClassCode}
-                title="Lock / Switch Class Code"
-                aria-label="Lock / Switch Class Code"
-                className="inline-flex h-8 w-8 items-center justify-center rounded-lg border border-slate-200 bg-white text-slate-600 transition-colors hover:bg-slate-50 hover:text-slate-900 shrink-0 cursor-pointer focus-visible:outline-2 focus-visible:outline-sky-600"
+                onClick={zeroAiMode ? handleOpenParentGate : handleLockAdultMode}
+                title={
+                  zeroAiMode
+                    ? 'Child Safe Mode (Zero AI) — Open Parent Gate'
+                    : 'Adult Mode Unlocked — Return to Safe Mode'
+                }
+                className={`inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-xs font-bold transition-colors whitespace-nowrap shrink-0 cursor-pointer focus-visible:outline-2 focus-visible:outline-sky-600 ${
+                  zeroAiMode
+                    ? 'border-emerald-200 bg-emerald-50 text-emerald-800 hover:bg-emerald-100'
+                    : 'border-amber-300 bg-amber-50 text-amber-900 hover:bg-amber-100'
+                }`}
               >
-                <Lock className="h-3.5 w-3.5" aria-hidden="true" />
+                <Lock className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                <span>{zeroAiMode ? 'Safe Mode · Parent Gate' : 'Adult Mode · Lock'}</span>
               </button>
             </div>
           </div>
@@ -1516,6 +1503,9 @@ export default function App() {
             onOpenGuide={() => setGuideOpen(true)}
             onOpenPrivacyBackup={() => setPrivacyModalOpen(true)}
             onRequestNextStudent={() => setNextStudentModalOpen(true)}
+            zeroAiMode={zeroAiMode}
+            onOpenParentGate={handleOpenParentGate}
+            onLockAdultMode={handleLockAdultMode}
           />
         ) : appView === 'dictation' ? (
           <DictationCoach
@@ -1533,6 +1523,7 @@ export default function App() {
             streakDays={effectiveStreak}
             onClaimFixItBonus={handleClaimFixItBonus}
             onRecordAttempt={handleRecordAttempt}
+            zeroAiMode={zeroAiMode}
           />
         ) : appView === 'practice' ? (
           <>
@@ -1587,6 +1578,7 @@ export default function App() {
               onStudioTabChange={setStudioTab}
               resetSignal={practiceResetSignal}
               streakDays={effectiveStreak}
+              zeroAiMode={zeroAiMode}
               passagesSelectorContent={
                 <section
                   id="passages"
@@ -1808,44 +1800,50 @@ export default function App() {
                     </button>
                   </div>
 
-                  {/* Photo Upload / Snap OCR Bar */}
-                  <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-dashed border-sky-300 bg-white/90 px-4 py-3">
-                    <input
-                      ref={customFileInputRef}
-                      type="file"
-                      accept="image/*"
-                      capture="environment"
-                      onChange={(e) => void handleCustomPassagePhotoChange(e)}
-                      className="hidden"
-                    />
-                    <div className="space-y-0.5">
-                      <p className="text-xs font-bold text-slate-800">
-                        Snap or Upload a Book / Worksheet Page
-                      </p>
-                      <p className="text-[11px] text-slate-500">
-                        Extracts only the English reading passage (ignoring Chinese headers &amp; page numbers).
-                      </p>
+                  {/* Photo Upload / Snap OCR Bar (Parent / Adult Mode only) */}
+                  {!zeroAiMode ? (
+                    <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-dashed border-sky-300 bg-white/90 px-4 py-3">
+                      <input
+                        ref={customFileInputRef}
+                        type="file"
+                        accept="image/*"
+                        capture="environment"
+                        onChange={(e) => void handleCustomPassagePhotoChange(e)}
+                        className="hidden"
+                      />
+                      <div className="space-y-0.5">
+                        <p className="text-xs font-bold text-slate-800">
+                          Snap or Upload a Book / Worksheet Page
+                        </p>
+                        <p className="text-[11px] text-slate-500">
+                          Extracts only the English reading passage (ignoring Chinese headers &amp; page numbers).
+                        </p>
+                      </div>
+                      <button
+                        type="button"
+                        disabled={customExtractLoading || serverStatus !== 'ready'}
+                        onClick={() => customFileInputRef.current?.click()}
+                        className="inline-flex items-center gap-1.5 rounded-lg bg-sky-600 px-3.5 py-2 text-xs font-bold text-white shadow-2xs transition-colors hover:bg-sky-700 disabled:opacity-50 disabled:cursor-not-allowed whitespace-nowrap shrink-0 cursor-pointer"
+                      >
+                        {customExtractLoading ? (
+                          <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
+                        ) : (
+                          <Camera className="h-3.5 w-3.5" aria-hidden="true" />
+                        )}
+                        <span>
+                          {customExtractLoading
+                            ? 'Reading Photo...'
+                            : serverStatus !== 'ready'
+                              ? 'Studio Warming Up...'
+                              : 'Snap / Upload Photo'}
+                        </span>
+                      </button>
                     </div>
-                    <button
-                      type="button"
-                      disabled={customExtractLoading || serverStatus !== 'ready'}
-                      onClick={() => customFileInputRef.current?.click()}
-                      className="inline-flex items-center gap-1.5 rounded-lg bg-sky-600 px-3.5 py-2 text-xs font-bold text-white shadow-2xs transition-colors hover:bg-sky-700 disabled:opacity-50 disabled:cursor-not-allowed whitespace-nowrap shrink-0 cursor-pointer"
-                    >
-                      {customExtractLoading ? (
-                        <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
-                      ) : (
-                        <Camera className="h-3.5 w-3.5" aria-hidden="true" />
-                      )}
-                      <span>
-                        {customExtractLoading
-                          ? 'Reading Photo...'
-                          : serverStatus !== 'ready'
-                            ? 'Studio Warming Up...'
-                            : 'Snap / Upload Photo'}
-                      </span>
-                    </button>
-                  </div>
+                  ) : (
+                    <div className="rounded-xl border border-emerald-200 bg-emerald-50/70 px-4 py-2.5 text-xs text-emerald-900">
+                      <strong>Child Safe Mode (Zero AI):</strong> Type or paste a reading passage below to save locally. Photo scanning and AI proofreading require unlocking <strong>Parent / Adult Mode</strong>.
+                    </div>
+                  )}
 
                   {customExtractError && (
                     <div
@@ -2043,21 +2041,23 @@ export default function App() {
                       Saved passages appear under {selectedLevel} and in My Progress.
                     </span>
                     <div className="flex flex-wrap items-center gap-2.5">
-                      <button
-                        type="button"
-                        disabled={!customText.trim() || proofreadLoading || serverStatus !== 'ready'}
-                        onClick={() => void handleQuickCheckCustomPassage()}
-                        className="inline-flex items-center gap-1.5 rounded-xl border border-indigo-300 bg-indigo-50 px-3.5 py-2 text-xs font-bold text-indigo-800 transition-colors hover:bg-indigo-100 disabled:opacity-50 disabled:cursor-not-allowed whitespace-nowrap cursor-pointer"
-                      >
-                        {proofreadLoading ? (
-                          <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
-                        ) : (
-                          <Sparkles className="h-3.5 w-3.5" aria-hidden="true" />
-                        )}
-                        <span>
-                          {proofreadLoading ? 'Checking...' : 'Quick Check Before Reading'}
-                        </span>
-                      </button>
+                      {!zeroAiMode && (
+                        <button
+                          type="button"
+                          disabled={!customText.trim() || proofreadLoading || serverStatus !== 'ready'}
+                          onClick={() => void handleQuickCheckCustomPassage()}
+                          className="inline-flex items-center gap-1.5 rounded-xl border border-indigo-300 bg-indigo-50 px-3.5 py-2 text-xs font-bold text-indigo-800 transition-colors hover:bg-indigo-100 disabled:opacity-50 disabled:cursor-not-allowed whitespace-nowrap cursor-pointer"
+                        >
+                          {proofreadLoading ? (
+                            <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
+                          ) : (
+                            <Sparkles className="h-3.5 w-3.5" aria-hidden="true" />
+                          )}
+                          <span>
+                            {proofreadLoading ? 'Checking...' : 'Quick Check Before Reading'}
+                          </span>
+                        </button>
+                      )}
 
                       <button
                         type="button"
@@ -2109,6 +2109,7 @@ export default function App() {
             onLock3Evaluate={handleLock3Evaluate}
             onTeacherOverrideLock4={handleTeacherOverrideLock4}
             onLock4Complete={handleLock4Complete}
+            zeroAiMode={zeroAiMode}
           />
         ) : (
           <EscapeRoomHub
@@ -2146,14 +2147,14 @@ export default function App() {
             <span className="text-slate-300" aria-hidden="true">·</span>
             <button
               type="button"
-              onClick={handleSwitchClassCode}
+              onClick={zeroAiMode ? handleOpenParentGate : handleLockAdultMode}
               className="font-normal text-slate-500 hover:text-slate-800 hover:underline cursor-pointer"
             >
-              Change Access Code
+              {zeroAiMode ? 'Parent / Adult Gate' : 'Return to Child Safe Mode'}
             </button>
           </div>
 
-          {serverStatus !== 'ready' && (
+          {!zeroAiMode && serverStatus !== 'ready' && (
             <div className="flex items-center justify-center gap-1.5 text-[11px] text-slate-500">
               <span
                 title={serverStatusNote ?? 'Speaking studio status'}
@@ -2221,21 +2222,12 @@ export default function App() {
         onClose={() => setNextStudentModalOpen(false)}
         onConfirmNextStudent={handleConfirmNextStudent}
       />
-      {reauthOpen && (
-        <div
-          className="fixed inset-0 z-50 overflow-y-auto bg-slate-50/95 backdrop-blur-xs"
-          role="dialog"
-          aria-modal="true"
-          aria-label="Re-enter class access code"
-        >
-          <ClassCodeGate
-            initialNotice={gateNotice}
-            serverStatus={serverStatus}
-            serverStatusNote={serverStatusNote}
-            onUnlocked={handleGateUnlocked}
-          />
-        </div>
-      )}
+      <ParentGateModal
+        isOpen={parentGateOpen}
+        onClose={() => setParentGateOpen(false)}
+        onAdultUnlocked={handleAdultUnlocked}
+        initialNotice={gateNotice}
+      />
     </div>
   );
 }

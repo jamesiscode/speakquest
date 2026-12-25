@@ -44,6 +44,7 @@ import type {
   DictationMode,
   DictationSample,
   DictationSubmissionType,
+  DictationWordDiff,
 } from '../types/dictation';
 import type { EvaluationResult, Level, VoiceOption } from '../types/readAloud';
 import { apiFetch } from '../utils/accessCode';
@@ -53,9 +54,12 @@ import {
   getSpeechEpoch,
   prefetchAiTtsClip,
   registerAudioStopper,
+  speakPhrasedChunks,
+  speakText,
   speakWithAiTts,
   stopSpeaking,
 } from '../utils/speech';
+import { analyzeDictationAttempt, type DictationCoachSummary } from '../utils/dictationErrorCoach';
 import type { SavedDictation } from '../utils/studentProgress';
 import { LiveSoundBar } from './LiveSoundBar';
 import { blobToBase64, normalizeClientAudioMimeType } from './ReadAloudStudio';
@@ -110,6 +114,7 @@ interface DictationCoachProps {
       title: string;
     },
   ) => { starsEarned: number; isPersonalBest: boolean } | void;
+  zeroAiMode?: boolean;
 }
 
 type SetupTab = 'samples' | 'saved' | 'paste' | 'photo';
@@ -518,10 +523,13 @@ export function DictationCoach({
   streakDays = 1,
   onClaimFixItBonus,
   onRecordAttempt,
+  zeroAiMode = true,
 }: DictationCoachProps) {
   // Step & setup state
   const [step, setStep] = useState<DictationStep>(1);
   const [setupTab, setSetupTab] = useState<SetupTab>('samples');
+  const [offlineCoachSummary, setOfflineCoachSummary] = useState<DictationCoachSummary | null>(null);
+  const [scaffoldSpeedLabel, setScaffoldSpeedLabel] = useState<string | null>(null);
   const [dictationTitle, setDictationTitle] = useState<string>('');
   const [dictationMode, setDictationMode] = useState<DictationMode>('passage');
   const [targetText, setTargetText] = useState<string>('');
@@ -566,6 +574,12 @@ export function DictationCoach({
 
   // Step 2: Student submission state
   const [submissionType, setSubmissionType] = useState<DictationSubmissionType>('typed');
+
+  useEffect(() => {
+    if (!zeroAiMode) return;
+    setSetupTab((prev) => (prev === 'photo' ? 'samples' : prev));
+    setSubmissionType((prev) => (prev === 'photo' ? 'typed' : prev));
+  }, [zeroAiMode]);
   const [typedText, setTypedText] = useState<string>('');
   const [paperImageBase64, setPaperImageBase64] = useState<string | null>(null);
   const [paperImageMime, setPaperImageMime] = useState<string>('image/jpeg');
@@ -1108,6 +1122,11 @@ export function DictationCoach({
     e.target.value = '';
     if (!file) return;
 
+    if (zeroAiMode) {
+      setHandoutError('Handout scanning requires Parent / Adult Mode in Child Safe Mode.');
+      return;
+    }
+
     if (extractControllerRef.current) {
       extractControllerRef.current.abort();
     }
@@ -1156,7 +1175,28 @@ export function DictationCoach({
         detectedMode?: DictationMode;
         suggestedTitle?: string;
         error?: string;
+        retryAfterSeconds?: number;
+        code?: string;
       };
+
+      if (res.status === 429) {
+        const waitHint =
+          typeof data.retryAfterSeconds === 'number' && data.retryAfterSeconds > 0
+            ? data.retryAfterSeconds >= 120
+              ? ` Please try again in about ${Math.ceil(data.retryAfterSeconds / 60)} minutes or enter the words manually.`
+              : ` Please wait ${data.retryAfterSeconds} seconds and try again.`
+            : ' Please pause briefly and try again, or enter the words manually.';
+        setHandoutError(data.error || `Scan limit reached.${waitHint}`);
+        return;
+      }
+
+      if (res.status === 413) {
+        setHandoutError(
+          data.error ||
+            'That image is too large (max ~5 MB, one page per scan). Please crop or compress the photo and try again.',
+        );
+        return;
+      }
 
       if (!res.ok || !data.ok || !data.extractedText) {
         setHandoutError(
@@ -1601,11 +1641,38 @@ export function DictationCoach({
         return;
       }
 
-      let payload: (DictationGradeResult & { error?: string; details?: string }) | null = null;
+      let payload: (DictationGradeResult & {
+        error?: string;
+        details?: string;
+        retryAfterSeconds?: number;
+      }) | null = null;
       try {
-        payload = JSON.parse(rawText) as DictationGradeResult & { error?: string; details?: string };
+        payload = JSON.parse(rawText) as DictationGradeResult & {
+          error?: string;
+          details?: string;
+          retryAfterSeconds?: number;
+        };
       } catch {
         payload = null;
+      }
+
+      if (res.status === 429) {
+        const waitHint =
+          typeof payload?.retryAfterSeconds === 'number' && payload.retryAfterSeconds > 0
+            ? payload.retryAfterSeconds >= 120
+              ? ` Please try again in about ${Math.ceil(payload.retryAfterSeconds / 60)} minutes.`
+              : ` Please wait ${payload.retryAfterSeconds} seconds and try again.`
+            : ' Please wait briefly and try again.';
+        setStep2Error(payload?.error || `AI/scan limit reached.${waitHint}`);
+        return;
+      }
+
+      if (res.status === 413) {
+        setStep2Error(
+          payload?.error ||
+            'That image is too large (max ~5 MB, one page per scan). Please crop or compress the photo and try again.',
+        );
+        return;
       }
 
       if (!res.ok || !payload) {
@@ -1881,6 +1948,14 @@ export function DictationCoach({
     }
     if (!readAloudBonusTarget.trim()) {
       setBonusError('No dictation text is available to read aloud.');
+      return;
+    }
+
+    if (zeroAiMode) {
+      setBonusError(
+        'Bonus audio stays strictly on this device in Child Safe Mode (no server AI grading). Use local playback to check your reading.',
+      );
+      setBonusPhase('review');
       return;
     }
 
@@ -2186,20 +2261,22 @@ export function DictationCoach({
                   <ClipboardPaste className="h-3.5 w-3.5" aria-hidden="true" />
                   Paste Text / Word List
                 </button>
-                <button
-                  type="button"
-                  role="tab"
-                  aria-selected={setupTab === 'photo'}
-                  onClick={() => setSetupTab('photo')}
-                  className={`inline-flex items-center gap-1.5 rounded-lg px-3.5 py-2 text-xs font-bold transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
-                    setupTab === 'photo'
-                      ? 'bg-teal-600 text-white shadow-xs'
-                      : 'text-slate-600 hover:text-slate-900'
-                  }`}
-                >
-                  <Camera className="h-3.5 w-3.5" aria-hidden="true" />
-                  Snap / Upload Handout
-                </button>
+                {!zeroAiMode && (
+                  <button
+                    type="button"
+                    role="tab"
+                    aria-selected={setupTab === 'photo'}
+                    onClick={() => setSetupTab('photo')}
+                    className={`inline-flex items-center gap-1.5 rounded-lg px-3.5 py-2 text-xs font-bold transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                      setupTab === 'photo'
+                        ? 'bg-teal-600 text-white shadow-xs'
+                        : 'text-slate-600 hover:text-slate-900'
+                    }`}
+                  >
+                    <Camera className="h-3.5 w-3.5" aria-hidden="true" />
+                    Snap / Upload Handout
+                  </button>
+                )}
               </div>
             </div>
 
@@ -3371,37 +3448,116 @@ export function DictationCoach({
                   </p>
                 </button>
 
+                {!zeroAiMode && (
+                  <button
+                    type="button"
+                    role="tab"
+                    aria-selected={submissionType === 'photo'}
+                    onClick={() => {
+                      setSubmissionType('photo');
+                      setStep2Error(null);
+                    }}
+                    className={`rounded-xl border p-3 text-left transition-all cursor-pointer flex flex-col justify-between gap-1.5 ${
+                      submissionType === 'photo'
+                        ? 'border-emerald-500 bg-emerald-50/65 ring-2 ring-emerald-500/20 shadow-2xs'
+                        : 'border-emerald-200/90 bg-emerald-50/30 hover:border-emerald-400 hover:bg-emerald-50/50'
+                    }`}
+                  >
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <span
+                        className={`inline-flex items-center gap-1.5 text-xs sm:text-sm font-bold ${
+                          submissionType === 'photo' ? 'text-emerald-950' : 'text-slate-900'
+                        }`}
+                      >
+                        <Camera className="h-4 w-4 text-emerald-700 shrink-0" aria-hidden="true" />
+                        <span>Upload Paper Photo (Exercise Book)</span>
+                      </span>
+                      <span className="inline-flex items-center rounded-md border border-emerald-300 bg-emerald-100 px-2 py-0.5 text-[10px] font-bold text-emerald-900 whitespace-nowrap">
+                        Recommended for Real Exam Practice
+                      </span>
+                    </div>
+                    <p className="text-[11px] text-emerald-900/90 leading-snug">
+                      Writing with pencil and paper builds real dictation memory—just snap a photo when you finish!
+                    </p>
+                  </button>
+                )}
+              </div>
+            </div>
+
+            {/* 3-Speed Scaffolded Dictation Audio Bar */}
+            <div
+              data-testid="dictation-3speed-bar"
+              className="rounded-xl border border-teal-200 bg-teal-50/50 px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-2"
+            >
+              <div className="text-xs font-bold text-teal-950">
+                3-Speed Audio Helper
+                {scaffoldSpeedLabel && (
+                  <span className="ml-2 rounded-full bg-teal-100 px-2 py-0.5 text-[10px] font-bold text-teal-800">
+                    {scaffoldSpeedLabel}
+                  </span>
+                )}
+              </div>
+              <div className="flex flex-wrap items-center gap-1.5">
                 <button
                   type="button"
-                  role="tab"
-                  aria-selected={submissionType === 'photo'}
                   onClick={() => {
-                    setSubmissionType('photo');
-                    setStep2Error(null);
+                    stopAllDictationPlayback();
+                    setScaffoldSpeedLabel('Natural (1.0x)');
+                    speakText(targetText.trim(), {
+                      rate: 1.0,
+                      onEnd: () => setScaffoldSpeedLabel(null),
+                      onError: () => setScaffoldSpeedLabel(null),
+                    });
                   }}
-                  className={`rounded-xl border p-3 text-left transition-all cursor-pointer flex flex-col justify-between gap-1.5 ${
-                    submissionType === 'photo'
-                      ? 'border-emerald-500 bg-emerald-50/65 ring-2 ring-emerald-500/20 shadow-2xs'
-                      : 'border-emerald-200/90 bg-emerald-50/30 hover:border-emerald-400 hover:bg-emerald-50/50'
-                  }`}
+                  className="rounded-lg border border-teal-300 bg-white px-2.5 py-1 text-[11px] font-bold text-teal-900 hover:bg-teal-100 cursor-pointer"
                 >
-                  <div className="flex flex-wrap items-center justify-between gap-2">
-                    <span
-                      className={`inline-flex items-center gap-1.5 text-xs sm:text-sm font-bold ${
-                        submissionType === 'photo' ? 'text-emerald-950' : 'text-slate-900'
-                      }`}
-                    >
-                      <Camera className="h-4 w-4 text-emerald-700 shrink-0" aria-hidden="true" />
-                      <span>Upload Paper Photo (Exercise Book)</span>
-                    </span>
-                    <span className="inline-flex items-center rounded-md border border-emerald-300 bg-emerald-100 px-2 py-0.5 text-[10px] font-bold text-emerald-900 whitespace-nowrap">
-                      Recommended for Real Exam Practice
-                    </span>
-                  </div>
-                  <p className="text-[11px] text-emerald-900/90 leading-snug">
-                    Writing with pencil and paper builds real dictation memory—just snap a photo when you finish!
-                  </p>
+                  1. Natural (1.0x)
                 </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    stopAllDictationPlayback();
+                    setScaffoldSpeedLabel('Phrased Chunks');
+                    speakPhrasedChunks(targetText.trim(), {
+                      rate: 0.9,
+                      pauseMs: 950,
+                      onChunkChange: (idx, _chunk, total) =>
+                        setScaffoldSpeedLabel(`Chunk ${idx + 1}/${total}`),
+                      onEnd: () => setScaffoldSpeedLabel(null),
+                      onError: () => setScaffoldSpeedLabel(null),
+                    });
+                  }}
+                  className="rounded-lg border border-teal-300 bg-white px-2.5 py-1 text-[11px] font-bold text-teal-900 hover:bg-teal-100 cursor-pointer"
+                >
+                  2. Phrased Chunks (0.9x)
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    stopAllDictationPlayback();
+                    setScaffoldSpeedLabel('Slow (0.80x)');
+                    speakText(targetText.trim(), {
+                      rate: 0.8,
+                      onEnd: () => setScaffoldSpeedLabel(null),
+                      onError: () => setScaffoldSpeedLabel(null),
+                    });
+                  }}
+                  className="rounded-lg border border-teal-300 bg-white px-2.5 py-1 text-[11px] font-bold text-teal-900 hover:bg-teal-100 cursor-pointer"
+                >
+                  3. Slow Breakdown (0.80x)
+                </button>
+                {scaffoldSpeedLabel && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      stopSpeaking();
+                      setScaffoldSpeedLabel(null);
+                    }}
+                    className="rounded-lg border border-rose-200 bg-rose-50 px-2.5 py-1 text-[11px] font-bold text-rose-800 hover:bg-rose-100 cursor-pointer"
+                  >
+                    Stop
+                  </button>
+                )}
               </div>
             </div>
 
@@ -3427,7 +3583,7 @@ export function DictationCoach({
             )}
 
             {/* Option 2: Upload Paper Photo */}
-            {submissionType === 'photo' && (
+            {!zeroAiMode && submissionType === 'photo' && (
               <div className="space-y-3">
                 <input
                   ref={paperInputRef}
@@ -3514,7 +3670,7 @@ export function DictationCoach({
 
             <button
               type="button"
-              disabled={gradeLoading || serverStatus !== 'ready'}
+              disabled={gradeLoading || (!zeroAiMode && serverStatus !== 'ready')}
               onClick={() => void handleGradeDictation()}
               className="w-full inline-flex items-center justify-center gap-2 rounded-xl bg-teal-600 px-5 py-3 text-sm font-bold text-white shadow-xs transition-colors hover:bg-teal-700 disabled:opacity-50 disabled:cursor-not-allowed cursor-pointer"
             >
@@ -3523,12 +3679,12 @@ export function DictationCoach({
                   <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" />
                   <span>Checking your dictation &amp; spelling...</span>
                 </>
-              ) : serverStatus !== 'ready' ? (
+              ) : !zeroAiMode && serverStatus !== 'ready' ? (
                 <span>Warming up dictation coach...</span>
               ) : (
                 <>
                   <Send className="h-4 w-4" aria-hidden="true" />
-                  <span>Check My Dictation!</span>
+                  <span>{zeroAiMode ? 'Check My Dictation (On-Device)' : 'Check My Dictation!'}</span>
                 </>
               )}
             </button>
@@ -3576,6 +3732,40 @@ export function DictationCoach({
                       <Trophy className="h-3.5 w-3.5 text-amber-600" aria-hidden="true" />
                       Personal Best!
                     </span>
+                  )}
+                  {(offlineCoachSummary?.missedTargets.length || gradeResult.mistakes.length > 0) && (
+                    <button
+                      type="button"
+                      data-testid="dictation-redrill-missed-btn"
+                      onClick={() => {
+                        const missedList =
+                          offlineCoachSummary && offlineCoachSummary.missedTargets.length > 0
+                            ? offlineCoachSummary.missedTargets
+                            : Array.from(
+                                new Set(
+                                  gradeResult.mistakes
+                                    .map((m) => m.targetWord.replace(/^[.,!?;:"'“”‘’()[\]]+|[.,!?;:"'“”‘’()[\]]+$/g, '').trim())
+                                    .filter(Boolean),
+                                ),
+                              );
+                        if (missedList.length === 0) return;
+                        stopAllDictationPlayback();
+                        setDictationTitle(`${dictationTitle || `${selectedLevel} Dictation`} (Missed Words Drill)`);
+                        setDictationMode('word-list');
+                        setTargetText(missedList.join('\n'));
+                        setTypedText('');
+                        setGradeResult(null);
+                        setOfflineCoachSummary(null);
+                        setStep(2);
+                      }}
+                      className="inline-flex items-center gap-1.5 rounded-xl bg-teal-600 px-3.5 py-1.5 text-xs font-bold text-white shadow-2xs hover:bg-teal-700 cursor-pointer"
+                    >
+                      <RotateCcw className="h-3.5 w-3.5" aria-hidden="true" />
+                      <span>
+                        Re-Drill Missed Words (
+                        {offlineCoachSummary?.missedTargets.length || gradeResult.mistakes.length})
+                      </span>
+                    </button>
                   )}
                 </div>
 

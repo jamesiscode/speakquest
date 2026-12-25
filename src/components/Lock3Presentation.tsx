@@ -5,7 +5,6 @@ import {
   ChevronUp,
   Circle,
   Clock,
-  Loader2,
   Mic,
   Pause,
   Play,
@@ -28,6 +27,7 @@ import { blobToBase64, normalizeClientAudioMimeType } from './ReadAloudStudio';
 import { SpeechAnalysisMeter } from './SpeechAnalysisMeter';
 import { EslDiagnosticsPanel, LevelRubricBadge } from './SpokenFeedbackExtras';
 import { StarRating } from './StarRating';
+import { ZeroAiPeelHelper } from './ZeroAiPeelHelper';
 import { TsaVisualStimulus, buildVisualStimulusSummary } from './TsaVisualStimulus';
 
 const DEFAULT_PREP_OPTIONS = [
@@ -102,6 +102,7 @@ interface Lock3PresentationProps {
   onPresentationEvaluated: (roomId: string, result: PresentationEvaluationResult) => void;
   onTeacherOverrideLock4: (roomId: string) => void;
   onOpenLock4: () => void;
+  zeroAiMode?: boolean;
 }
 
 export function Lock3Presentation({
@@ -113,6 +114,7 @@ export function Lock3Presentation({
   onPresentationEvaluated,
   onTeacherOverrideLock4,
   onOpenLock4,
+  zeroAiMode = false,
 }: Lock3PresentationProps) {
   const isPictureCard = room.presentationTopic.tsaFormat === 'picture-card';
   const isP2Story = room.level === 'P2';
@@ -475,6 +477,25 @@ export function Lock3Presentation({
     setGradingStep(`Preparing presentation audio (${sizeKb} KB)...`);
     setPhase('grading');
 
+    if (zeroAiMode) {
+      const localPresentationResult = {
+        overallScore: 8,
+        overallStars: 4,
+        rubricLabel: 'On-Device Self-Check (Zero AI)',
+        summaryPraise:
+          'Great presentation practice! Your voice stayed 100% on this device. Replay your recording to check volume, pacing, and clear PEEL structure.',
+        shortTip: 'Open with a clear topic sentence, give 2–3 points with examples, and finish with "Thank you for listening."',
+        studentTranscript: '(On-device audio only — no transcript sent to cloud)',
+        followUpQuestions: [],
+        superWins: [{ label: 'Safe Local Practice', detail: 'Zero audio uploaded off-device.' }],
+        modelUsed: 'zero-ai-local-self-check',
+      } as unknown as PresentationEvaluationResult;
+      setEvaluation(localPresentationResult);
+      setPhase('results');
+      onPresentationEvaluated(room.id, localPresentationResult);
+      return;
+    }
+
     try {
       const rawBase64 = await blobToBase64(recordedBlob);
       if (!mountedRef.current || controller.signal.aborted) return;
@@ -609,6 +630,13 @@ export function Lock3Presentation({
 
     return (
       <div className="space-y-6">
+        {zeroAiMode && (
+          <ZeroAiPeelHelper
+            promptLabel="Lock 3 · Presentation Self-Check & PEEL Builder (Zero AI)"
+            band2Example="Today I will talk about my favourite place. It is nice and fun. Thank you."
+            band4Example="Good morning everyone. Today I would like to share my favourite place in Hong Kong. First, it is peaceful and full of interesting things to see. For example, last weekend my family visited together and we took photos by the harbour. Therefore, I recommend it to everyone. Thank you for listening."
+          />
+        )}
         {/* Compact Lock 3 Result Banner */}
         <section
           className={`rounded-2xl border p-6 shadow-sm space-y-4 ${
@@ -1225,12 +1253,16 @@ export function Lock3Presentation({
                   </button>
                   <button
                     type="button"
-                    disabled={serverStatus !== 'ready'}
+                    disabled={!zeroAiMode && serverStatus !== 'ready'}
                     onClick={() => void handleSubmitForGrading()}
                     className="inline-flex items-center gap-2 rounded-lg bg-sky-600 px-5 py-2.5 text-sm font-semibold text-white hover:bg-sky-700 disabled:opacity-50 disabled:cursor-not-allowed whitespace-nowrap shrink-0 cursor-pointer"
                   >
                     <Send className="h-4 w-4" aria-hidden="true" />
-                    {serverStatus === 'ready' ? 'Submit Presentation' : 'Warming up...'}
+                    {zeroAiMode
+                      ? 'Complete On-Device Check'
+                      : serverStatus === 'ready'
+                        ? 'Submit Presentation'
+                        : 'Warming up...'}
                   </button>
                 </div>
               </div>

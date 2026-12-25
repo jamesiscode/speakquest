@@ -25,6 +25,9 @@ interface LandingHomeProps {
   onOpenGuide: () => void;
   onOpenPrivacyBackup: () => void;
   onRequestNextStudent: () => void;
+  zeroAiMode?: boolean;
+  onOpenParentGate?: () => void;
+  onLockAdultMode?: () => void;
 }
 
 type ActivityMode = 'dictation' | 'practice' | 'escape-rooms';
@@ -326,6 +329,9 @@ export function LandingHome({
   onOpenGuide,
   onOpenPrivacyBackup,
   onRequestNextStudent,
+  zeroAiMode = true,
+  onOpenParentGate,
+  onLockAdultMode,
 }: LandingHomeProps) {
   const [selectedMode, setSelectedMode] = useState<ActivityMode>('dictation');
 
@@ -737,7 +743,25 @@ export function LandingHome({
           </div>
         </div>
 
-        <div className="flex items-center shrink-0 self-start sm:self-center">
+        <div className="flex flex-wrap items-center gap-2 shrink-0 self-start sm:self-center">
+          {(onOpenParentGate || onLockAdultMode) && (
+            <button
+              type="button"
+              onClick={() => (zeroAiMode ? onOpenParentGate?.() : onLockAdultMode?.())}
+              className={`inline-flex items-center justify-center gap-1.5 rounded-xl border px-4 py-2 text-xs font-semibold transition-colors whitespace-nowrap cursor-pointer ${
+                zeroAiMode
+                  ? 'border-amber-300 bg-amber-50 text-amber-900 hover:bg-amber-100'
+                  : 'border-indigo-300 bg-indigo-50 text-indigo-900 hover:bg-indigo-100'
+              }`}
+            >
+              <ShieldCheck className="h-3.5 w-3.5" aria-hidden="true" />
+              <span>
+                {zeroAiMode
+                  ? 'Child Safe Mode (Zero AI) · Parent Gate'
+                  : 'Adult Mode Unlocked · Return to Safe Mode'}
+              </span>
+            </button>
+          )}
           <button
             type="button"
             onClick={onOpenPrivacyBackup}

@@ -31,6 +31,7 @@ import { blobToBase64, normalizeClientAudioMimeType } from './ReadAloudStudio';
 import { SpeechAnalysisMeter } from './SpeechAnalysisMeter';
 import { EslDiagnosticsPanel, LevelRubricBadge } from './SpokenFeedbackExtras';
 import { StarRating } from './StarRating';
+import { ZeroAiPeelHelper } from './ZeroAiPeelHelper';
 
 const MAX_QA_RECORD_SECONDS = 45;
 
@@ -51,6 +52,7 @@ interface Lock2ExaminerChatProps {
   alreadyPassed: boolean;
   onAllQuestionsComplete: (summary?: { avgScore: number; turns: QaTurnRecord[] }) => void;
   onOpenLock3: () => void;
+  zeroAiMode?: boolean;
 }
 
 export function Lock2ExaminerChat({
@@ -63,6 +65,7 @@ export function Lock2ExaminerChat({
   alreadyPassed,
   onAllQuestionsComplete,
   onOpenLock3,
+  zeroAiMode = false,
 }: Lock2ExaminerChatProps) {
   const [questionIndex, setQuestionIndex] = useState<number>(0);
   const [completedTurns, setCompletedTurns] = useState<QaTurnRecord[]>([]);
@@ -395,6 +398,38 @@ export function Lock2ExaminerChat({
     setShowTurnFullAssessment(false);
     setGradingDone(false);
     setQaPhase('grading');
+
+    if (zeroAiMode) {
+      const localResult: QaEvaluationResult = {
+        relevanceScore: 8,
+        relevanceNote: 'Answered the question directly using on-device practice.',
+        grammarScore: 8,
+        grammarNote: 'Check complete sentences and -s / -ed endings during replay.',
+        elaborationScore: 8,
+        elaborationNote: 'Try adding a "because..." reason and one short example.',
+        overallScore: 8,
+        transcriptSummary: '(On-device audio only — no transcript sent to cloud)',
+        feedback:
+          'Nice spoken answer! Your recording stayed 100% on this device. Replay it below to check full sentences, -s/-ed endings, and clear pauses.',
+        tip: 'Include a "because..." reason and one example from school or home.',
+        superWins: [{ label: 'Safe Local Practice', detail: 'Zero audio uploaded off-device.' }],
+        rubricLabel: 'On-Device Self-Check (Zero AI)',
+        modelUsed: 'zero-ai-local-self-check',
+      };
+      const turnRecord: QaTurnRecord = {
+        questionId: currentQuestion.id,
+        question: currentQuestion.question,
+        audioUrl: recordedAudioUrl,
+        result: localResult,
+      };
+      setCurrentResult(localResult);
+      setCompletedTurns((prev) => {
+        const filtered = prev.filter((t) => t.questionId !== turnRecord.questionId);
+        return [...filtered, turnRecord];
+      });
+      setQaPhase('review');
+      return;
+    }
 
     try {
       const rawBase64 = await blobToBase64(recordedBlob);
@@ -1106,15 +1141,26 @@ export function Lock2ExaminerChat({
                         </button>
                         <button
                           type="button"
-                          disabled={serverStatus !== 'ready'}
+                          disabled={!zeroAiMode && serverStatus !== 'ready'}
                           onClick={() => void handleSubmitAnswer()}
                           className="inline-flex items-center gap-2 rounded-lg bg-sky-600 px-5 py-2.5 text-sm font-semibold text-white hover:bg-sky-700 disabled:opacity-50 disabled:cursor-not-allowed whitespace-nowrap shrink-0 cursor-pointer"
                         >
                           <Send className="h-4 w-4" aria-hidden="true" />
-                          {serverStatus === 'ready' ? 'Submit Answer' : 'Warming up...'}
+                          {zeroAiMode
+                            ? 'Complete On-Device Check'
+                            : serverStatus === 'ready'
+                              ? 'Submit Answer'
+                              : 'Warming up...'}
                         </button>
                       </div>
                     </div>
+                    {zeroAiMode && (
+                      <ZeroAiPeelHelper
+                        promptLabel="Lock 2 · Guided PEEL Answer Builder (Zero AI)"
+                        band2Example="Yes, I like it because it is fun."
+                        band4Example="Yes, I strongly agree because working with my classmates helps me practise clear English. For example, we listen carefully to final -s and -ed endings and pause at commas. Therefore, I think it is a great activity."
+                      />
+                    )}
 
                     {recordedAudioUrl && (
                       <div className="rounded-xl border border-slate-200 bg-slate-50 p-3">
